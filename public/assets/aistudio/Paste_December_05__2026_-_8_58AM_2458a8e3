@@ -1,0 +1,1206 @@
+# LOCAL JOB — Complete Application Rebuild Prompt
+
+You are a senior full-stack developer, software architect, database engineer, security engineer, and UI/UX designer.
+
+I want you to completely build and implement a reliable, responsive, production-structured web application named **LOCAL JOB — Find Work. Find People.**
+
+This is a real college project that will be demonstrated to external faculty members. Do not create just a visual prototype. Every important button, form, search function, authentication flow, database operation, and image upload must work.
+
+The application will connect to Supabase, be maintained in GitHub, and be deployed through Netlify.
+
+Do not just explain the architecture. Actually create and implement the application files.
+
+---
+
+# 1. PROJECT PURPOSE
+
+LOCAL JOB is a hyper-local employment platform connecting:
+
+1. People who are searching for work.
+2. People who need workers for jobs.
+
+The application should make it easier for local workers, electricians, plumbers, carpenters, painters, cleaners, construction helpers, technicians, and other service providers to connect directly with homeowners, contractors, and businesses.
+
+Core principles:
+
+- Direct connection between workers and hirers.
+- No middleman commissions.
+- One account can perform both roles.
+- Multiple trade listings under one account.
+- Clear payment information.
+- Reliable availability and booking management.
+- Privacy and secure personal information.
+- Easy-to-use interface for ordinary people.
+
+This version must not depend on AI APIs, external LLMs, or AI-based predictions.
+
+Do not advertise AI matching, automatic skill matching percentages, or intelligent recommendations as implemented features.
+
+Use ordinary database queries, explicit filters, and transparent rules.
+
+# 2. TECHNOLOGY STACK
+
+Use the following architecture:
+
+- React with TypeScript.
+- Vite.
+- Tailwind CSS v4.
+- Supabase JavaScript SDK.
+- Supabase Authentication.
+- Supabase PostgreSQL Database.
+- Supabase Storage for photographs.
+- Lucide React for icons.
+- React Router for navigation if required.
+
+Use compatible, stable package versions.
+
+Do not introduce unnecessary technologies.
+
+Specifically:
+
+- Do not use Firebase.
+- Do not use MongoDB or Mongoose.
+- Do not implement a separate JWT authentication system.
+- Do not use bcrypt for passwords manually.
+- Do not add Express unless a genuinely required backend feature needs it.
+- Do not add an unnecessary Node.js API layer when Supabase can handle the operation securely.
+- Do not use fake APIs or sample data as a replacement for the database.
+
+Supabase Auth must manage registration, login, sessions, and password handling.
+
+# 3. ACCOUNT AND PROFILE ARCHITECTURE — VERY IMPORTANT
+
+This is one of the most important requirements.
+
+Every person must have exactly one registered login account.
+
+A person must not need separate accounts to hire workers and search for work.
+
+## Example
+
+Suppose Ravi knows electrical work and plumbing.
+
+He registers once using:
+
+- Name
+- Email
+- Password
+- Phone number
+
+He can subsequently create:
+
+- Worker listing 1: Electrician
+- Worker listing 2: Plumber
+- Worker listing 3: Carpenter, if applicable.
+
+All these listings must belong to the same Supabase authenticated user ID.
+
+The database must not create three different login accounts.
+
+## Required database relationship
+
+Use:
+
+1. `auth.users`: The Supabase authentication identity.
+2. `profiles`: Private personal/account information.
+3. `public_profiles`: Information safe to show on public profile cards.
+4. `worker_listings`: Multiple trade and service listings owned by one user.
+
+The `profiles.id` and `public_profiles.user_id` must correctly reference the authenticated user's UUID.
+
+Do not independently generate unrelated profile UUIDs.
+
+Enforce uniqueness so one person cannot accidentally create duplicate active listings for the same normalized trade. They can edit the existing listing instead.
+
+Allow multiple different trades under the same account.
+
+## Role management
+
+Do not create separate employer and worker accounts.
+
+Do not permanently lock someone into one role.
+
+A user can:
+
+- Search for a job.
+- Publish a worker listing.
+- Post a job requiring workers.
+- Apply for jobs.
+- Hire other workers.
+
+These are actions, not separate account identities.
+
+Remove the account switcher that allows users to switch between arbitrary accounts.
+
+The logged-in user's identity must always come from the authenticated Supabase session.
+
+# 4. AUTHENTICATION AND ONBOARDING
+
+Create a complete authentication system.
+
+Include:
+
+- Sign Up.
+- Sign In.
+- Sign Out.
+- Forgot Password.
+- Password reset handling.
+- Session persistence.
+- Authentication loading states.
+- Duplicate registration handling.
+- Email confirmation handling.
+
+After registration:
+
+1. Create the user's private profile.
+2. Create their public profile.
+3. Ask them to complete necessary information.
+4. Show the two main actions:
+
+   - I Want Work.
+   - I Need a Worker.
+
+A user can change their selected activity at any time.
+
+Protect all authenticated pages.
+
+Do not show an authenticated dashboard before the session has been checked.
+
+Never use hardcoded demo accounts.
+
+# 5. DATABASE DESIGN
+
+Create a complete Supabase PostgreSQL migration file.
+
+Organize the database properly.
+
+Implement the following primary tables.
+
+## Table A: profiles
+
+Private personal information:
+
+- id — UUID, references auth.users.id.
+- phone.
+- email only if needed for an application-specific purpose; Supabase Auth remains the source of truth for login email.
+- created_at.
+- updated_at.
+
+Only the account owner should be able to access their private profile information.
+
+## Table B: public_profiles
+
+Information safe to show on public cards:
+
+- user_id.
+- display_name.
+- avatar_path.
+- city.
+- locality.
+- public_bio.
+- updated_at.
+
+Other authenticated users may read the permitted public information.
+
+Users may update only their own public profile.
+
+Never put private phone numbers, passwords, or private email information into public profile results.
+
+## Table C: worker_listings
+
+One row represents one trade/service listing.
+
+Fields:
+
+- id.
+- user_id.
+- trade_category.
+- occupation_title.
+- skills.
+- experience_years.
+- description.
+- expected_amount.
+- payment_unit.
+- service_city.
+- service_area.
+- service_radius_km.
+- availability_mode.
+- accepting_requests.
+- available_from.
+- cover_image_path, if used.
+- status.
+- created_at.
+- updated_at.
+
+Support multiple listings owned by one user.
+
+The following statuses should be supported:
+
+- Active.
+- Inactive.
+
+Only active listings accepting requests should appear in the normal worker search results.
+
+A user must be able to:
+
+- Create a listing.
+- Edit a listing.
+- Pause a listing.
+- Reactivate a listing.
+- Delete a listing.
+
+Deleting a listing must not delete the user's complete login account.
+
+## Table D: work_posts
+
+Each row represents a job requirement created by a hirer.
+
+Fields:
+
+- id.
+- user_id.
+- title.
+- description.
+- trade_category.
+- required_skills.
+- location.
+- city.
+- area.
+- budget_amount.
+- currency.
+- payment_unit.
+- payment_scope.
+- duration.
+- workers_required.
+- filled_count.
+- schedule_type.
+- start_at.
+- end_at.
+- status.
+- created_at.
+- updated_at.
+
+The `workers_required` field specifies how many people the hirer needs.
+
+The `filled_count` field specifies how many workers have successfully been accepted.
+
+Ensure:
+
+`0 <= filled_count <= workers_required`
+
+Support these job statuses:
+
+- Open.
+- Filled.
+- Closed.
+- Cancelled.
+- In Progress.
+- Completed.
+
+A job that has no remaining vacancies must never appear as an available job in the ordinary search feed.
+
+## Table E: requests
+
+This table manages applications and hiring requests.
+
+Fields:
+
+- id.
+- sender_id.
+- receiver_id.
+- work_post_id, nullable.
+- worker_listing_id, nullable.
+- message.
+- requested_start_at.
+- requested_end_at.
+- status.
+- created_at.
+- updated_at.
+
+A request must target exactly one of:
+
+- A job post.
+- A worker listing.
+
+Do not allow a request with both targets empty or both targets filled.
+
+There are two request flows.
+
+**Worker applies for a job:**
+
+- Sender: Worker.
+- Receiver: Job owner.
+- Target: work_post_id.
+
+**Hirer contacts a worker:**
+
+- Sender: Hirer.
+- Receiver: Worker listing owner.
+- Target: worker_listing_id.
+
+Prevent duplicate pending applications for the same target.
+
+A user must not be able to submit a request to themselves.
+
+## Table F: notifications
+
+Fields:
+
+- id.
+- user_id.
+- request_id.
+- notification_type.
+- title.
+- message.
+- is_read.
+- created_at.
+
+Generate notifications when:
+
+- A user receives an application.
+- A user receives a hiring request.
+- A request is accepted.
+- A request is rejected.
+- A work assignment is cancelled.
+- A work completion is confirmed.
+
+Use database triggers or secure database operations so notifications are consistent.
+
+## Important database rules
+
+Create:
+
+- Foreign key constraints.
+- Required field constraints.
+- Positive payment constraints.
+- Valid status constraints.
+- Date/time validation.
+- Duplicate prevention.
+- Useful indexes.
+- Proper deletion behavior.
+
+Do not allow invalid records to enter the database.
+
+# 6. SUPABASE SECURITY — CRITICAL
+
+Enable Row Level Security on every application table.
+
+Do not use unrestricted policies such as:
+
+`USING (true)`
+
+or
+
+`WITH CHECK (true)`
+
+for private application data.
+
+Implement ownership-based policies.
+
+Required permissions:
+
+**Profiles**
+- Users can read and update their own private profiles only.
+
+**Public profiles**
+- Authenticated users can read permitted public information.
+- Users can update only their own public profiles.
+
+**Worker listings**
+- Authenticated users can see active public listings.
+- Owners can create, update, and delete their own listings.
+
+**Work posts**
+- Authenticated users can see open job posts with available vacancies.
+- Owners can manage their own posts.
+- Other users cannot edit or delete someone else's job.
+
+**Requests**
+- Only the sender and receiver can read their respective requests.
+- Users cannot impersonate other request participants.
+- Only authorized participants can perform valid status changes.
+
+**Notifications**
+- A user can read, update, and mark as read only their own notifications.
+
+Do not trust a user ID passed from the frontend as proof of identity.
+
+Use `auth.uid()` to establish ownership.
+
+For sensitive multi-step operations, use carefully secured PostgreSQL functions or transactions.
+
+Prefer SECURITY INVOKER where possible. When SECURITY DEFINER is necessary, pin its search path to an empty string, qualify database object names, verify ownership inside the function, and restrict execution permissions.
+
+Do not expose the Supabase service-role key in frontend code, environment variables prefixed with VITE_, or GitHub.
+
+Only use the Supabase URL and publishable/anon key in the frontend, protected by correct RLS policies.
+
+# 7. SEARCH AND FILTERING SYSTEM
+
+This feature must work correctly.
+
+Build two completely separate search pages.
+
+## A. Find Work — For people searching for employment
+
+When a worker opens Find Work, fetch available job posts from `work_posts`.
+
+Apply these rules:
+
+1. Only show jobs with status Open.
+2. Only show jobs with remaining vacancies.
+3. Do not show the logged-in user's own job posts.
+4. Apply trade/category filters.
+5. Apply location filters.
+6. Apply required-skill keyword filters.
+7. Apply payment type filters.
+8. Apply duration filters.
+9. Apply date/schedule filters when selected.
+10. Support search by title and description.
+
+Provide two tabs:
+
+- Related Work.
+- All Open Work.
+
+Related Work means jobs matching the user's selected trade, skills, and location using ordinary transparent database filters.
+
+Do not display invented match percentages.
+
+When no filters are selected, show all eligible open jobs.
+
+Example:
+
+A user creates an electrician worker listing in Mangaluru.
+
+They open Find Work.
+
+The application searches the job database and displays:
+
+- Electrician required in Mangaluru.
+- Electrical helper required in Mangaluru.
+- Wiring work available nearby.
+
+A plumbing-only job should not be presented as a direct electrical job match.
+
+Show relevant results first, but allow access to All Open Work.
+
+## B. Find Workers — For people who need workers
+
+When a hirer opens Find Workers, fetch active worker listings.
+
+Apply:
+
+1. Active listing status.
+2. Accepting requests status.
+3. Trade/category.
+4. Skills.
+5. Location.
+6. Experience.
+7. Expected payment.
+8. Payment unit.
+9. Availability mode.
+
+Provide:
+
+- Top Workers.
+- Related Workers.
+- All Workers.
+
+Do not show inactive listings in ordinary search results.
+
+A user who has multiple different trade listings may appear in different category searches, but each card must identify its trade clearly.
+
+Do not create duplicate cards for the same listing.
+
+Do not reveal the worker's private contact information in the search results.
+
+## Search implementation requirements
+
+Search must use actual Supabase queries.
+
+Do not fetch everything and display random hardcoded results.
+
+Use:
+
+- Search input.
+- Dropdown filters.
+- Clear filters button.
+- Pagination or load more.
+- Loading indicators.
+- Empty results state.
+- Proper error messages.
+- Retry option.
+
+Keep all filters functional.
+
+# 8. AVAILABILITY AND DOUBLE-BOOKING PREVENTION
+
+This section is extremely important.
+
+A worker can have multiple trades but remains the same human being.
+
+Therefore, scheduling must be checked across every worker listing owned by that user.
+
+Example:
+
+Ravi has electrical and plumbing listings.
+
+His electrical listing has an accepted booking from 9 AM to 1 PM.
+
+Another hirer must not be allowed to accept him for overlapping plumbing work.
+
+Use actual accepted assignments and scheduled dates/times to calculate conflicts.
+
+Implement:
+
+- Requested start time.
+- Requested end time.
+- Accepted booking schedules.
+- Overlap checking.
+- Booking conflict warnings.
+- Server/database-side final validation.
+
+Do not rely only on frontend checks.
+
+Two people may attempt to book the same worker at almost the same time. The database must prevent conflicting acceptances using atomic transactions or appropriately locked database operations.
+
+For jobs requiring several workers, acceptance must also be atomic.
+
+Example:
+
+- Workers required: 3.
+- Already accepted: 2.
+- Remaining: 1.
+
+Only one more acceptance is allowed.
+
+The job becomes Filled immediately when the third worker is accepted.
+
+If another user tries to accept after the last vacancy is filled, return a clear message.
+
+Do not claim someone is definitely available for a particular time when the app has not checked that time.
+
+# 9. PAYMENT AND PRICE MANAGEMENT
+
+Use Indian Rupees (INR, ₹) by default.
+
+Do not use dollars.
+
+Worker listings must have an expected payment and a required payment unit:
+
+- Per Hour.
+- Per Day.
+- Per Job.
+- Per Month.
+
+Job posts must have:
+
+- Budget amount.
+- Payment unit.
+- Payment scope.
+
+Payment scope must be one of:
+
+- Per Worker.
+- Entire Job.
+
+Example 1:
+
+Required workers: 3.
+
+Budget: ₹500.
+
+Payment unit: Per Hour.
+
+Payment scope: Per Worker.
+
+Display:
+
+₹500 per worker per hour.
+
+If all three positions are filled, the combined rate is ₹1,500 per hour.
+
+Example 2:
+
+Budget: ₹2,000.
+
+Payment unit: Per Job.
+
+Payment scope: Entire Job.
+
+Display:
+
+₹2,000 for the complete job, not ₹2,000 for each worker.
+
+Always display the payment amount together with its payment unit and scope.
+
+Requirements:
+
+- No negative amounts.
+- No missing payment units.
+- No accidental currency changes.
+- No misleading total calculations.
+- Two-decimal numeric support where required.
+- Confirmation of the entered amount before posting.
+
+Do not invent local market wages or automatically decide that a user's rate is fair.
+
+The interface should make the price understandable to both parties.
+
+# 10. PHOTO UPLOAD — MUST WORK
+
+Implement proper image uploads using Supabase Storage.
+
+Create a Storage bucket:
+
+`localjob-images`
+
+This bucket will contain publicly visible profile and worker-listing images. Do not put private identification documents in this public bucket.
+
+Configure:
+
+- Public image reading through the bucket's public URLs.
+- Authenticated upload permissions.
+- Owner-specific update permissions.
+- Owner-specific delete permissions.
+- Allowed types: JPEG, JPG, PNG, WebP.
+- Maximum file size: 5 MB.
+
+Use a secure storage folder structure:
+
+`user_id/random_unique_filename.extension`
+
+For every upload:
+
+1. The user selects a picture from their computer or mobile device.
+2. Validate the image type.
+3. Validate the file size.
+4. Show an image preview.
+5. Upload the file to Supabase Storage.
+6. Obtain the public URL or derive it from the saved storage path.
+7. Save the storage path in the appropriate database field.
+8. Display the uploaded image on the profile/listing.
+9. Allow the owner to replace or remove the picture.
+
+Use unique filenames to avoid accidental file overwrites.
+
+Do not save base64 image strings in PostgreSQL.
+
+Do not rely on manually pasted image URLs.
+
+Do not use only preset avatars as the photo-upload solution.
+
+When an upload fails:
+
+- Display the actual error.
+- Allow the user to retry.
+- Do not save a fake image URL.
+- Do not pretend the image was uploaded.
+- Do not lose the existing saved photograph.
+
+If the database update fails after a successful new upload, handle the uploaded file safely and prevent orphaned images where possible.
+
+Generate the Storage bucket setup and Storage RLS policies in the SQL migration.
+
+# 11. REQUEST AND HIRING WORKFLOW
+
+Create a proper request-management system.
+
+## Worker application
+
+1. Worker finds a job.
+2. Opens the job details.
+3. Clicks Apply.
+4. Adds an optional message.
+5. Confirms the application.
+6. A request is saved in Supabase.
+7. The hirer receives a notification.
+8. The request appears under the hirer's Received Requests.
+
+## Hirer contacts a worker
+
+1. Hirer searches for a worker.
+2. Opens the worker listing.
+3. Clicks Request Worker.
+4. Selects a date/time if applicable.
+5. Enters a message.
+6. Sends the request.
+7. The worker receives a notification.
+8. The worker can accept or reject.
+
+## Request statuses
+
+Use consistent statuses:
+
+- Pending.
+- Accepted.
+- Rejected.
+- Cancelled.
+- In Progress.
+- Completed — Awaiting Confirmation.
+- Confirmed.
+- Disputed.
+
+Do not mix inconsistent status names between the frontend and database.
+
+## Completion workflow
+
+After acceptance:
+
+1. Work is marked as Started.
+2. The worker marks the work as Completed.
+3. The hirer is asked to confirm completion.
+4. The hirer can confirm or report an issue.
+5. Disputes are recorded for review.
+
+Only confirmed completed work should count towards a verified completed-work total.
+
+Do not allow a worker to unilaterally award themselves a successful completion record.
+
+## Contact privacy
+
+Hide phone numbers and private email addresses from public search cards.
+
+Reveal the necessary contact details only after a request is accepted, and only to the two participants of that request.
+
+Enforce this using a secure database operation that checks:
+
+- The logged-in user's identity.
+- The request ID.
+- Whether that user is a participant.
+- Whether the request has an authorized status.
+
+# 12. MY LISTINGS DASHBOARD
+
+Create a dashboard where the user can manage everything they have created.
+
+Separate the sections into:
+
+**My Worker Listings**
+
+- Trade name.
+- Skills.
+- Expected payment.
+- Availability.
+- Active/inactive status.
+- Edit button.
+- Pause button.
+- Delete button.
+
+Allow users to manage several different trade listings from the same account.
+
+**My Job Posts**
+
+- Job title.
+- Location.
+- Payment.
+- Required workers.
+- Accepted workers.
+- Remaining vacancies.
+- Current status.
+- Edit.
+- Close.
+- Cancel.
+
+Make it easy to see all activities belonging to the logged-in account.
+
+# 13. NOTIFICATIONS
+
+Build a working notification system.
+
+Show:
+
+- Notification bell.
+- Unread count.
+- Notifications list.
+- Mark as read.
+- Mark all as read.
+- Navigation to the relevant request.
+
+Use Supabase Realtime where appropriate, or refresh notifications reliably when the user opens the relevant view.
+
+Do not run unnecessary repeated polling that creates excessive database requests.
+
+# 14. USER INTERFACE AND DESIGN
+
+Use a clean, modern, professional blue-and-white visual theme.
+
+The design must look appropriate for a college external project demonstration.
+
+Color direction:
+
+- Background: Very light blue/white.
+- Cards: White.
+- Primary actions: Blue.
+- Text: Dark navy.
+- Secondary text: Slate gray.
+- Success: Light green.
+- Pending: Light amber.
+- Errors: Light red.
+
+Use:
+
+- Rounded cards.
+- Subtle shadows.
+- Clear icons.
+- Modern typography.
+- Good spacing.
+- Responsive navigation.
+- Clean forms.
+- Attractive search result cards.
+
+Do not make the interface dark.
+
+Do not make it unnecessarily crowded.
+
+Do not create a plain form-only website.
+
+## Landing page
+
+Show:
+
+LOCAL JOB
+
+Find Work. Find People.
+
+A brief explanation of the platform.
+
+Two prominent buttons:
+
+- I Want Work.
+- I Need a Worker.
+
+Use a suitable local-work hero photograph.
+
+Include a short explanation of how the platform works.
+
+Show trust and transparency features without making unverified claims.
+
+## Main navigation
+
+Include:
+
+- Home.
+- Find Work.
+- Find Workers.
+- Requests.
+- My Listings.
+- Notifications.
+- Profile.
+
+Make the mobile navigation usable.
+
+Use consistent icons.
+
+# 15. INTERNATIONALIZATION
+
+Structure the application to support:
+
+- English.
+- Kannada.
+- Hindi.
+
+Use a centralized translation dictionary.
+
+Do not create separate components for every language.
+
+Ensure numbers and Indian currency formatting remain understandable.
+
+Do not show untranslated placeholder keys.
+
+# 16. ERROR HANDLING AND APPLICATION RELIABILITY
+
+This application must be built with proper error handling.
+
+Every database action must have:
+
+- Loading state.
+- Success feedback.
+- Error feedback.
+- Retry where appropriate.
+- Duplicate-submission prevention.
+
+Handle:
+
+- Internet disconnection.
+- Supabase configuration missing.
+- Invalid login.
+- Session expiration.
+- Permission errors.
+- Missing database tables.
+- Database validation failures.
+- Image upload failures.
+- Duplicate applications.
+- Duplicate listings.
+- Booking conflicts.
+- No search results.
+- Unexpected server errors.
+
+Never silently swallow errors.
+
+Do not show a successful message if the database operation failed.
+
+Do not create fake fallback database records.
+
+Do not use localStorage as a replacement for Supabase.
+
+localStorage may be used for harmless preferences, such as the selected interface language, but not to pretend that users, jobs, listings, or requests have been saved to the server.
+
+If Supabase is not configured, show a clear setup message rather than silently switching to fake storage.
+
+# 17. SECURITY AND PRIVACY
+
+Implement:
+
+- Supabase authentication.
+- Proper RLS.
+- Storage RLS.
+- Database constraints.
+- Ownership validation.
+- Secure request handling.
+- Contact privacy.
+- Input validation.
+- Safe display of user-generated text.
+- Protection against unauthorized record changes.
+
+Never expose:
+
+- Service-role keys.
+- User passwords.
+- Private phone numbers.
+- Private emails.
+- Other users' personal records.
+
+Do not use frontend-only checks as the sole security mechanism.
+
+Do not create an admin verification dashboard that grants administrative permissions just because someone opens a hidden button.
+
+Leave advanced admin verification, worker certification, and dispute moderation for a properly secured later release unless a genuine admin authentication system is implemented.
+
+# 18. APPLICATION STRUCTURE
+
+Create a maintainable and organized source structure.
+
+Suggested organization:
+
+- `src/components/` — reusable UI components.
+- `src/pages/` — primary application pages.
+- `src/features/auth/` — authentication.
+- `src/features/workers/` — worker listings.
+- `src/features/jobs/` — job posts.
+- `src/features/requests/` — requests.
+- `src/features/notifications/` — notifications.
+- `src/context/` — authentication and language contexts.
+- `src/lib/` — Supabase client and shared utilities.
+- `src/services/` — database operations.
+- `src/types/` — TypeScript types.
+- `src/utils/` — validation and formatting.
+- `supabase/migrations/` — complete SQL migrations.
+
+Keep database queries out of unnecessary UI components.
+
+Avoid massive single-file implementations.
+
+Use reusable components and proper TypeScript types.
+
+# 19. ENVIRONMENT CONFIGURATION
+
+Create `.env.example` with:
+
+`VITE_SUPABASE_URL=`
+
+`VITE_SUPABASE_ANON_KEY=`
+
+Do not insert real credentials.
+
+Create a clear `README.md` explaining:
+
+1. How to install dependencies.
+2. How to configure environment variables.
+3. How to create a Supabase project.
+4. How to run the SQL migration.
+5. How to configure the Storage bucket.
+6. How to start the application locally.
+7. How to build the application.
+8. How to deploy to Netlify.
+
+# 20. GITHUB AND NETLIFY DEPLOYMENT
+
+Prepare the application for GitHub and Netlify.
+
+Required files:
+
+- `package.json`.
+- `vite.config.ts`.
+- `tsconfig.json`.
+- `.env.example`.
+- `netlify.toml`.
+- `public/_redirects`.
+- `README.md`.
+
+Netlify configuration:
+
+Build command: `npm run build`
+
+Publish directory: `dist`
+
+Include SPA routing fallback:
+
+`/* /index.html 200`
+
+Use environment variables in Netlify for:
+
+- `VITE_SUPABASE_URL`
+- `VITE_SUPABASE_ANON_KEY`
+
+Document that Supabase Authentication's site URL and redirect URLs must include the deployed website address.
+
+Do not commit `.env` or private keys to GitHub.
+
+# 21. TESTING — DO NOT SKIP THIS
+
+After implementing the application, test the actual application flows.
+
+Create a clear test checklist and fix the issues found.
+
+Test these scenarios:
+
+**Test 1: Registration**
+
+- Register User A.
+- Register User B.
+- Sign out.
+- Sign in again.
+- Confirm sessions persist.
+
+**Test 2: Multiple worker listings**
+
+- User A creates an electrician listing.
+- User A creates a plumber listing.
+- Confirm both listings belong to the same user ID.
+- Confirm they appear under My Listings.
+- Confirm editing one listing does not modify the other.
+
+**Test 3: Job search**
+
+- User B posts an electrician job.
+- User A opens Find Work.
+- Confirm the job appears.
+- Confirm an unrelated category does not appear as a direct related result.
+- Close the job.
+- Confirm it disappears from the normal open-job feed.
+
+**Test 4: Worker search**
+
+- User A creates a worker listing.
+- User B opens Find Workers.
+- Confirm the listing appears.
+- Pause User A's listing.
+- Confirm it disappears from normal search results.
+
+**Test 5: Multiple workers**
+
+- Create a job requiring three workers.
+- Submit applications from three different users.
+- Accept the requests one by one.
+- Confirm the remaining count updates correctly.
+- Try accepting an additional request.
+- Confirm that it is blocked when no vacancy remains.
+
+**Test 6: Booking conflict**
+
+- Give one worker two trade listings.
+- Accept a booking for one trade.
+- Try to accept an overlapping booking for the other trade.
+- Confirm the second booking is blocked.
+
+**Test 7: Payment**
+
+- Enter ₹500 per hour per worker.
+- Confirm that the interface shows the correct amount and unit.
+- Test per-day, per-job, and monthly rates.
+- Test per-worker versus entire-job pricing.
+- Confirm no currency symbol or unit is displayed incorrectly.
+
+**Test 8: Photo upload**
+
+- Upload an image from the device.
+- Confirm preview appears.
+- Confirm the image uploads.
+- Confirm the database stores the correct image path.
+- Refresh the page.
+- Sign out and sign in again.
+- Confirm the image still appears.
+- Test an unsupported file and oversized image.
+- Confirm proper error messages.
+
+**Test 9: Security**
+
+- Sign in as User A.
+- Attempt to access User B's private profile.
+- Attempt to modify User B's job.
+- Attempt to read User B's private notifications.
+- Attempt unauthorized contact access.
+- Confirm that each unauthorized action is rejected by Supabase.
+
+**Test 10: Error handling**
+
+- Disable the network.
+- Attempt to submit a form.
+- Confirm that the application reports the failure.
+- Restore the connection.
+- Retry.
+- Confirm no duplicate record is created.
+
+# 22. BUILD VERIFICATION
+
+After development, run:
+
+`npm run typecheck`
+
+`npm run lint`
+
+`npm run build`
+
+Fix all actual TypeScript, linting, compilation, and build errors.
+
+If a required script is missing, add it.
+
+Do not claim the application passed tests that you did not execute.
+
+If you cannot connect to my actual Supabase project, provide the SQL migration and exact setup instructions. Do not pretend that a real database or Storage upload has been tested without connecting it.
+
+# 23. FINAL DELIVERY REQUIREMENTS
+
+The final application must include:
+
+1. Complete responsive frontend.
+2. Working Supabase authentication.
+3. Multiple worker listings per account.
+4. Separate Find Work and Find Workers pages.
+5. Functional search and filters.
+6. Correct job vacancy management.
+7. Availability and double-booking protection.
+8. Clear payment and currency handling.
+9. Working photograph uploads.
+10. Requests and notifications.
+11. My Listings dashboard.
+12. Private contact information.
+13. Proper RLS and Storage security policies.
+14. Complete SQL migration files.
+15. Environment configuration.
+16. README setup instructions.
+17. GitHub-ready source code.
+18. Netlify deployment configuration.
+19. Build verification and test results.
+
+Do not stop after creating the landing page.
+
+Do not leave any major feature as a non-functional placeholder.
+
+Do not use sample data to make an incomplete application look functional.
+
+Build the application in a logical order, verify each major feature, and fix errors before moving on.
+
+**Final goal: LOCAL JOB must be a properly functioning, secure, database-connected, easy-to-demonstrate employment platform—not merely a good-looking frontend.**

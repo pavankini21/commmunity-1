@@ -1,0 +1,6 @@
+{
+  "name": "LOCAL JOB",
+  "description": "LOCAL JOB — Find Work. Find People. Hyper-local employment platform connecting skilled local workers with homeowners, contractors, and businesses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
