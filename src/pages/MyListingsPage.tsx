@@ -7,15 +7,15 @@ import {
   getMyWorkerListings,
   updateWorkerListing,
 } from '../services/workerService';
-import { getMyWorkPosts, updateWorkPost } from '../services/jobService';
+import { deleteWorkPost, getMyWorkPosts, updateWorkPost } from '../services/jobService';
 import { getPublicImageUrl, deleteUserImage } from '../services/storageService';
 import {
   AVAILABILITY_MODES,
   type WorkPost,
   type WorkerListing,
 } from '../types/database';
-import { formatEstimatedTotal, formatPerWorkerRate } from '../utils/payment';
 import { getRemainingVacancies } from '../utils/booking';
+import { formatReadableDate } from '../utils/dates';
 import { formatSupabaseError } from '../lib/errors';
 import { WorkerListingFormModal } from '../features/workers/WorkerListingFormModal';
 import { WorkPostFormModal } from '../features/jobs/WorkPostFormModal';
@@ -99,10 +99,10 @@ export function MyListingsPage() {
       if (listing.cover_image_path) {
         void deleteUserImage(listing.cover_image_path);
       }
-      setFeedback(`Worker listing "${listing.occupation_title}" deleted. Your account remains active.`);
+      setFeedback(`Worker profile "${listing.occupation_title}" deleted. Your account remains active.`);
       await loadAll();
     } catch (err) {
-      setError(formatSupabaseError(err, 'Could not delete listing.'));
+      setError(formatSupabaseError(err, 'Could not delete worker profile.'));
     } finally {
       setBusyId(null);
     }
@@ -118,10 +118,29 @@ export function MyListingsPage() {
     setFeedback(null);
     try {
       await updateWorkPost(job.id, user.id, { status: nextStatus });
-      setFeedback(`Job "${job.title}" marked as ${nextStatus}.`);
+      setFeedback(`Work post "${job.title}" marked as ${nextStatus}.`);
       await loadAll();
     } catch (err) {
-      setError(formatSupabaseError(err, 'Could not update job status.'));
+      setError(formatSupabaseError(err, 'Could not update work post status.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteJob = async (job: WorkPost) => {
+    if (!user || busyId) return;
+    setBusyId(job.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      await deleteWorkPost(job.id, user.id);
+      if (job.cover_image_path) {
+        void deleteUserImage(job.cover_image_path);
+      }
+      setFeedback(`Work post "${job.title}" deleted.`);
+      await loadAll();
+    } catch (err) {
+      setError(formatSupabaseError(err, 'Could not delete work post.'));
     } finally {
       setBusyId(null);
     }
@@ -153,7 +172,7 @@ export function MyListingsPage() {
         </div>
       ) : (
         <div className="mt-8 space-y-12">
-          {/* Section 1: My Worker Listings */}
+          {/* Section 1: My Worker Profiles */}
           <section aria-labelledby="my-workers-heading">
             <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3 sm:flex-row sm:items-center">
               <div>
@@ -180,8 +199,8 @@ export function MyListingsPage() {
             {workerListings.length === 0 ? (
               <div className="mt-4">
                 <EmptyState
-                  title="No worker trade listings yet"
-                  description="Create a worker listing for your trade (Electrician, Plumber, Carpenter, etc.) so hirers can find and book you."
+                  title="No worker profiles yet"
+                  description="Create a worker profile for your trade so local hirers can discover and send you work requests."
                   actionLabel={t('cta_create_listing')}
                   onAction={() => {
                     setEditingWorker(null);
@@ -226,14 +245,14 @@ export function MyListingsPage() {
                           </div>
                         )}
 
-                        <p className="mt-3 text-sm font-bold text-[#0F172A] tabular-nums">
-                          {formatPerWorkerRate(
-                            listing.expected_amount_per_worker,
-                            listing.payment_unit
-                          )}
+                        <p className="mt-3 text-xs font-medium text-slate-700 tabular-nums">
+                          {listing.experience_years} yrs experience · {availLabel}
                         </p>
                         <p className="mt-1 text-xs text-slate-600">
-                          {availLabel} · {[listing.service_area, listing.service_city].filter(Boolean).join(', ')}
+                          {[listing.service_area, listing.service_city].filter(Boolean).join(', ')} ({listing.service_radius_km} km)
+                        </p>
+                        <p className="mt-1.5 text-xs text-slate-600 tabular-nums">
+                          Available from: <span className="font-medium text-slate-800">{formatReadableDate(listing.available_from, 'Not specified')}</span> · Posted {formatReadableDate(listing.created_at)}
                         </p>
                         {listing.skills.length > 0 && (
                           <p className="mt-2 text-xs text-slate-600">
@@ -293,7 +312,7 @@ export function MyListingsPage() {
             )}
           </section>
 
-          {/* Section 2: My Job Posts */}
+          {/* Section 2: My Work Posts */}
           <section aria-labelledby="my-jobs-heading">
             <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-3 sm:flex-row sm:items-center">
               <div>
@@ -301,7 +320,7 @@ export function MyListingsPage() {
                   {t('section_my_job_posts')} ({workPosts.length})
                 </h2>
                 <p className="text-xs text-slate-600">
-                  Track required workers, accepted vacancies, and per-worker INR rates.
+                  Track open worker vacancies, schedule details, and status for your posted work requirements.
                 </p>
               </div>
               <button
@@ -320,8 +339,8 @@ export function MyListingsPage() {
             {workPosts.length === 0 ? (
               <div className="mt-4">
                 <EmptyState
-                  title="No job posts yet"
-                  description="Post a job requirement when you need one or more local workers."
+                  title="No work posts yet"
+                  description="Post a work requirement when you need one or more local workers."
                   actionLabel={t('cta_post_job')}
                   onAction={() => {
                     setEditingJob(null);
@@ -363,25 +382,12 @@ export function MyListingsPage() {
                           </div>
                         )}
 
-                        <p className="mt-1.5 text-xs text-slate-600">
-                          {[job.area, job.city].filter(Boolean).join(', ')}
+                        <p className="mt-2 text-xs text-slate-600">
+                          {[job.area, job.city].filter(Boolean).join(', ')} · Duration: {job.duration || 'Flexible'}
                         </p>
-
-                        <div className="mt-3 rounded-lg bg-blue-50/70 p-3 text-xs tabular-nums">
-                          <p className="font-bold text-[#0F172A]">
-                            {formatPerWorkerRate(
-                              job.payment_amount_per_worker,
-                              job.payment_unit
-                            )}
-                          </p>
-                          <p className="mt-0.5 font-medium text-[#1D4ED8]">
-                            {formatEstimatedTotal(
-                              job.payment_amount_per_worker,
-                              job.workers_required,
-                              job.payment_unit
-                            )}
-                          </p>
-                        </div>
+                        <p className="mt-1.5 text-xs text-slate-600 tabular-nums">
+                          Work required: <span className="font-medium text-slate-800">{formatReadableDate(job.start_at, 'Flexible')}</span> · Posted {formatReadableDate(job.created_at)}
+                        </p>
 
                         <div className="mt-3 grid grid-cols-3 gap-2 border-t border-slate-100 pt-3 text-center text-xs tabular-nums">
                           <div>
@@ -426,13 +432,24 @@ export function MyListingsPage() {
                               type="button"
                               disabled={busyId === job.id}
                               onClick={() => void handleUpdateJobStatus(job, 'Cancelled')}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60"
                             >
                               <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                               Cancel
                             </button>
                           </>
                         )}
+
+                        <button
+                          type="button"
+                          disabled={busyId === job.id}
+                          onClick={() => void handleDeleteJob(job)}
+                          aria-label={`Delete '${job.title}'`}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Delete
+                        </button>
                       </div>
                     </article>
                   );
@@ -455,7 +472,7 @@ export function MyListingsPage() {
           onSaved={() => {
             setShowWorkerModal(false);
             setEditingWorker(null);
-            setFeedback('Worker listing saved.');
+            setFeedback('Worker profile saved.');
             void loadAll();
           }}
         />
@@ -473,7 +490,7 @@ export function MyListingsPage() {
           onSaved={() => {
             setShowJobModal(false);
             setEditingJob(null);
-            setFeedback('Job post saved.');
+            setFeedback('Work post saved.');
             void loadAll();
           }}
         />

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   Check,
@@ -57,7 +57,8 @@ export function ErrorBanner({
       {isMigrationAlert && (
         <div className="mt-3 border-t border-rose-200 pt-3">
           <p className="text-xs text-rose-900">
-            Open your Supabase project <strong>SQL Editor → New query</strong>, paste the setup SQL below, and click <strong>Run</strong>.
+            Click <strong>Copy Setup SQL</strong> below, open your Supabase project{' '}
+            <strong>SQL Editor → New query</strong>, paste the SQL, click <strong>Run</strong>, then refresh this page.
           </p>
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <button
@@ -77,6 +78,24 @@ export function ErrorBanner({
                 </>
               )}
             </button>
+
+            {(() => {
+              const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+              const match = url?.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i);
+              const sqlEditorUrl = match
+                ? `https://supabase.com/dashboard/project/${match[1]}/sql/new`
+                : null;
+              return sqlEditorUrl ? (
+                <a
+                  href={sqlEditorUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 text-xs font-semibold text-[#1D4ED8] hover:bg-blue-50"
+                >
+                  Open Supabase SQL Editor
+                </a>
+              ) : null;
+            })()}
 
             <button
               type="button"
@@ -104,7 +123,7 @@ export function ErrorBanner({
   );
 }
 
-export function SuccessBanner({ message }: { message: string }) {
+export function SuccessBanner({ message }: { message: ReactNode }) {
   return (
     <div
       role="status"

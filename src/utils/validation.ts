@@ -6,31 +6,6 @@ export const ALLOWED_IMAGE_MIME_TYPES = [
   'image/webp',
 ] as const;
 
-export function validatePaymentAmount(raw: string | number): {
-  valid: boolean;
-  value?: number;
-  error?: string;
-} {
-  const str = typeof raw === 'number' ? String(raw) : raw.trim();
-  if (!str) {
-    return { valid: false, error: 'Please enter a payment amount in Indian Rupees (₹).' };
-  }
-  if (!/^\d+(\.\d{1,2})?$/.test(str)) {
-    return {
-      valid: false,
-      error: 'Enter a valid positive amount with up to 2 decimal places (no negative values or symbols).',
-    };
-  }
-  const num = Number(str);
-  if (!Number.isFinite(num) || num <= 0) {
-    return { valid: false, error: 'Payment amount must be greater than ₹0.' };
-  }
-  if (num > 10_000_000) {
-    return { valid: false, error: 'Payment amount exceeds maximum allowed limit.' };
-  }
-  return { valid: true, value: Math.round(num * 100) / 100 };
-}
-
 export function validateWorkersRequired(raw: string | number): {
   valid: boolean;
   value?: number;
@@ -52,14 +27,30 @@ export function validateIndianPhone(raw: string): {
   normalized?: string;
   error?: string;
 } {
-  const digits = raw.replace(/[\s\-()]/g, '').replace(/^\+91/, '');
-  if (!/^[6-9]\d{9}$/.test(digits)) {
+  const trimmed = raw.trim();
+  const compact = trimmed.replace(/[\s\-()]/g, '');
+
+  // Support standard 10-digit Indian mobile numbers (with or without +91)
+  const indianDigits = compact.replace(/^\+91/, '');
+  if (/^[6-9]\d{9}$/.test(indianDigits) && !compact.startsWith('0')) {
     return {
-      valid: false,
-      error: 'Enter a valid 10-digit Indian mobile number starting with 6–9.',
+      valid: true,
+      normalized: `+91 ${indianDigits.slice(0, 5)} ${indianDigits.slice(5)}`,
     };
   }
-  return { valid: true, normalized: `+91 ${digits.slice(0, 5)} ${digits.slice(5)}` };
+
+  // Also support international E.164 numbers explicitly prefixed with '+' (8-15 digits, non-+91)
+  if (/^\+(?!91)[1-9]\d{7,14}$/.test(compact)) {
+    return {
+      valid: true,
+      normalized: compact,
+    };
+  }
+
+  return {
+    valid: false,
+    error: 'Enter a valid 10-digit mobile number starting with 6–9 (or +country code).',
+  };
 }
 
 export function validateImageFile(file: {
@@ -127,4 +118,8 @@ export function validateScheduleWindow(
     return { valid: false, error: 'End date/time must be after start date/time.' };
   }
   return { valid: true };
+}
+
+export function sanitizePostgrestSearchTerm(raw: string): string {
+  return raw.replace(/[(),]/g, ' ').replace(/\s+/g, ' ').trim();
 }

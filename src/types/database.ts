@@ -1,6 +1,3 @@
-export type PaymentUnit = 'per_hour' | 'per_day' | 'per_job' | 'per_month';
-export type CurrencyCode = 'INR';
-
 export type WorkerListingStatus = 'Active' | 'Inactive';
 export type AvailabilityMode = 'immediate' | 'scheduled' | 'flexible' | 'weekends';
 
@@ -14,26 +11,26 @@ export type WorkPostStatus =
 
 export type ScheduleType = 'immediate' | 'scheduled' | 'flexible';
 
-export type RequestStatus =
-  | 'Pending'
-  | 'Accepted'
-  | 'Rejected'
-  | 'Cancelled'
-  | 'In Progress'
-  | 'Completed — Awaiting Confirmation'
-  | 'Confirmed'
-  | 'Disputed';
+export const REQUEST_STATUSES = [
+  'Request Sent',
+  'Accepted',
+  'Rejected',
+  'In Progress',
+  'Awaiting Confirmation',
+  'Completed',
+  'Issue Reported',
+] as const;
+
+export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 export type NotificationType =
-  | 'application_received'
-  | 'hire_request_received'
+  | 'request_received'
   | 'request_accepted'
   | 'request_rejected'
-  | 'assignment_cancelled'
   | 'work_started'
-  | 'completion_submitted'
+  | 'work_completed_submitted'
   | 'completion_confirmed'
-  | 'work_disputed';
+  | 'issue_reported';
 
 export interface PrivateProfile {
   id: string;
@@ -63,9 +60,6 @@ export interface WorkerListing {
   skills: string[];
   experience_years: number;
   description: string;
-  expected_amount_per_worker: number;
-  currency_code: CurrencyCode;
-  payment_unit: PaymentUnit;
   service_city: string;
   service_area: string;
   service_radius_km: number;
@@ -77,6 +71,7 @@ export interface WorkerListing {
   created_at: string;
   updated_at: string;
   public_profile?: PublicProfile | null;
+  contact_phone?: string | null;
 }
 
 export interface WorkPost {
@@ -90,9 +85,6 @@ export interface WorkPost {
   location: string;
   city: string;
   area: string;
-  payment_amount_per_worker: number;
-  currency_code: CurrencyCode;
-  payment_unit: PaymentUnit;
   duration: string;
   workers_required: number;
   filled_count: number;
@@ -104,12 +96,15 @@ export interface WorkPost {
   created_at: string;
   updated_at: string;
   hirer_profile?: PublicProfile | null;
+  contact_phone?: string | null;
 }
 
 export interface WorkRequest {
   id: string;
   sender_id: string;
   receiver_id: string;
+  worker_id?: string | null;
+  hirer_id?: string | null;
   work_post_id: string | null;
   worker_listing_id: string | null;
   message: string;
@@ -117,6 +112,10 @@ export interface WorkRequest {
   requested_end_at: string | null;
   status: RequestStatus;
   dispute_reason: string | null;
+  started_at?: string | null;
+  completion_submitted_at?: string | null;
+  completed_at?: string | null;
+  issue_reported_at?: string | null;
   created_at: string;
   updated_at: string;
   sender_profile?: PublicProfile | null;
@@ -157,13 +156,6 @@ export const TRADE_CATEGORIES = [
   'Driver',
   'General Handyman',
 ] as const;
-
-export const PAYMENT_UNITS: ReadonlyArray<{ value: PaymentUnit; label: string }> = [
-  { value: 'per_hour', label: 'Per Hour' },
-  { value: 'per_day', label: 'Per Day' },
-  { value: 'per_job', label: 'Per Job' },
-  { value: 'per_month', label: 'Per Month' },
-];
 
 export const AVAILABILITY_MODES: ReadonlyArray<{ value: AvailabilityMode; label: string }> = [
   { value: 'immediate', label: 'Available Immediately' },

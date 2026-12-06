@@ -171,7 +171,7 @@ export function ProfilePage() {
 
             <div>
               <label htmlFor="prof-phone" className="block text-sm font-semibold text-[#0F172A]">
-                {t('auth_phone')} (Private)
+                {t('auth_phone')}
               </label>
               <input
                 id="prof-phone"
@@ -182,7 +182,7 @@ export function ProfilePage() {
                 className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
               />
               <p className="mt-1 text-xs text-slate-500">
-                Hidden from public cards; shared only after request acceptance.
+                Single-entry contact number. Updates apply automatically to your worker profiles, work posts, and requests.
               </p>
             </div>
           </div>

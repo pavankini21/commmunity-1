@@ -44,18 +44,12 @@ export async function getMyRequests(userId: string): Promise<WorkRequest[]> {
 
   const jobsMap: Record<string, WorkPost> = {};
   for (const job of (jobsRes.data ?? []) as WorkPost[]) {
-    jobsMap[job.id] = {
-      ...job,
-      payment_amount_per_worker: Number(job.payment_amount_per_worker),
-    };
+    jobsMap[job.id] = job;
   }
 
   const listingsMap: Record<string, WorkerListing> = {};
   for (const listing of (listingsRes.data ?? []) as WorkerListing[]) {
-    listingsMap[listing.id] = {
-      ...listing,
-      expected_amount_per_worker: Number(listing.expected_amount_per_worker),
-    };
+    listingsMap[listing.id] = listing;
   }
 
   return rows.map((req) => ({
@@ -105,7 +99,7 @@ export async function acceptWorkRequest(requestId: string): Promise<WorkRequest>
 
 export async function transitionRequestStatus(
   requestId: string,
-  nextStatus: Exclude<RequestStatus, 'Pending' | 'Accepted'>,
+  nextStatus: Exclude<RequestStatus, 'Request Sent' | 'Accepted'>,
   disputeReason?: string
 ): Promise<WorkRequest> {
   const client = requireSupabase();
@@ -135,6 +129,27 @@ export async function getRequestContactDetails(requestId: string): Promise<Conta
   const row = Array.isArray(data) ? data[0] : data;
   if (!row) {
     throw new Error('Contact details are not available for this request.');
+  }
+  return row as ContactDetails;
+}
+
+export async function getOwnerContactDetails(params: {
+  workPostId?: string;
+  workerListingId?: string;
+}): Promise<ContactDetails> {
+  const client = requireSupabase();
+  const { data, error } = await client.rpc('get_owner_contact_details', {
+    p_work_post_id: params.workPostId ?? null,
+    p_worker_listing_id: params.workerListingId ?? null,
+  });
+
+  if (error) {
+    throw new Error(formatSupabaseError(error, 'Could not load contact details.'));
+  }
+
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) {
+    throw new Error('Contact details are not available.');
   }
   return row as ContactDetails;
 }

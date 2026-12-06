@@ -17,6 +17,8 @@ export function Navbar() {
     { to: '/find-work', label: t('nav_find_work') },
     { to: '/find-workers', label: t('nav_find_workers') },
     { to: '/requests', label: t('nav_requests') },
+    { to: '/active-work', label: t('nav_active_work') },
+    { to: '/work-history', label: t('nav_work_history') },
     { to: '/my-listings', label: t('nav_my_listings') },
   ];
 
@@ -31,22 +33,23 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
-        {/* Zone 1: Single clean wordmark */}
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
         <Link
           to="/"
-          className="font-display text-xl font-extrabold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1D4ED8]"
+          className="font-display text-lg font-extrabold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1D4ED8] xl:text-xl"
         >
           {t('brand')}
         </Link>
 
-        {/* Zone 2: Concise single-line navigation links */}
-        <nav aria-label="Main navigation" className="hidden lg:flex items-center gap-6">
+        <nav
+          aria-label="Main navigation"
+          className="hidden lg:flex items-center gap-3.5 xl:gap-5 overflow-x-auto"
+        >
           {navLinks.map((item) => (
             <Link
               key={item.to}
               to={item.to}
-              className={`text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 py-1 border-b-2 ${
+              className={`text-[13px] xl:text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 py-1 border-b-2 ${
                 isActive(item.to)
                   ? 'border-[#1D4ED8] text-[#1D4ED8]'
                   : 'border-transparent text-slate-600 hover:text-[#0F172A] hover:border-slate-300'
@@ -57,8 +60,7 @@ export function Navbar() {
           ))}
         </nav>
 
-        {/* Zone 3: Language + Primary Action / Account */}
-        <div className="hidden lg:flex items-center gap-3 shrink-0">
+        <div className="hidden lg:flex items-center gap-2.5 shrink-0">
           <label htmlFor="desktop-lang-select" className="sr-only">
             Language
           </label>
@@ -66,7 +68,7 @@ export function Navbar() {
             id="desktop-lang-select"
             value={language}
             onChange={(e) => setLanguage(e.target.value as Language)}
-            className="h-9 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-[#1D4ED8] focus:outline-none"
+            className="h-9 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-700 hover:border-slate-300 focus:border-[#1D4ED8] focus:outline-none"
           >
             {(Object.keys(LANGUAGE_LABELS) as Language[]).map((langKey) => (
               <option key={langKey} value={langKey}>
@@ -96,14 +98,14 @@ export function Navbar() {
 
               <Link
                 to="/profile"
-                className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs xl:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                   isActive('/profile')
                     ? 'border-[#1D4ED8] bg-blue-50 text-[#1D4ED8]'
                     : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
                 }`}
               >
                 <User className="h-4 w-4 text-slate-500" aria-hidden="true" />
-                <span className="max-w-[120px] truncate">
+                <span className="max-w-[100px] truncate">
                   {publicProfile?.display_name ?? t('nav_profile')}
                 </span>
               </Link>
@@ -118,7 +120,6 @@ export function Navbar() {
           )}
         </div>
 
-        {/* Mobile menu toggle */}
         <div className="flex items-center gap-2 lg:hidden">
           {user && (
             <Link
@@ -146,7 +147,6 @@ export function Navbar() {
         </div>
       </div>
 
-      {/* Mobile navigation drawer */}
       {mobileOpen && (
         <div className="border-t border-slate-200 bg-white px-4 py-4 lg:hidden">
           <nav aria-label="Mobile navigation" className="flex flex-col gap-1">

@@ -23,3 +23,12 @@ test('formatSupabaseError preserves permission denied for genuine RLS violations
   );
   assert.equal(isSchemaSetupError(rlsErr), false);
 });
+
+test('formatSupabaseError identifies legacy work_posts_status_check violations as incomplete schema migration', () => {
+  const checkErr = {
+    code: '23514',
+    message: 'new row for relation "work_posts" violates check constraint "work_posts_status_check"',
+  };
+  assert.match(formatSupabaseError(checkErr), /001_localjob_schema\.sql/);
+  assert.equal(isSchemaSetupError(checkErr), true);
+});

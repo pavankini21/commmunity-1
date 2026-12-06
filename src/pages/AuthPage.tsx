@@ -24,6 +24,8 @@ export function AuthPage() {
   const [displayName, setDisplayName] = useState('');
   const [phone, setPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -39,6 +41,32 @@ export function AuthPage() {
     setMode(next);
     setError(null);
     setSuccess(null);
+    setNeedsConfirmation(false);
+  };
+
+  const handleResendConfirmation = async () => {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || resending) return;
+    setResending(true);
+    setError(null);
+    try {
+      const client = requireSupabase();
+      const { error: resendErr } = await client.auth.resend({
+        type: 'signup',
+        email: trimmedEmail,
+        options: {
+          emailRedirectTo: `${window.location.origin}/onboarding`,
+        },
+      });
+      if (resendErr) throw resendErr;
+      setSuccess(
+        `Verification link re-sent to ${trimmedEmail}. Please check your inbox and spam folder.`
+      );
+    } catch (err) {
+      setError(formatSupabaseError(err, 'Could not resend verification email.'));
+    } finally {
+      setResending(false);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -46,9 +74,10 @@ export function AuthPage() {
     if (submitting) return;
     setError(null);
     setSuccess(null);
+    setNeedsConfirmation(false);
 
     const trimmedEmail = email.trim();
-    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setError('Please enter a valid email address.');
       return;
     }
@@ -105,6 +134,7 @@ export function AuthPage() {
         if (data.session) {
           navigate('/onboarding', { replace: true });
         } else {
+          setNeedsConfirmation(true);
           setSuccess(
             'Account created. Please check your email inbox and click the confirmation link to activate your account before signing in.'
           );
@@ -119,7 +149,11 @@ export function AuthPage() {
         );
       }
     } catch (err) {
-      setError(formatSupabaseError(err));
+      const formatted = formatSupabaseError(err);
+      if (formatted.toLowerCase().includes('confirm your email')) {
+        setNeedsConfirmation(true);
+      }
+      setError(formatted);
     } finally {
       setSubmitting(false);
     }
@@ -150,6 +184,19 @@ export function AuthPage() {
         {success && (
           <div className="mb-4">
             <SuccessBanner message={success} />
+          </div>
+        )}
+        {needsConfirmation && mode !== 'forgot' && (
+          <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-slate-700">
+            <span>Didn&apos;t receive the confirmation email?</span>
+            <button
+              type="button"
+              disabled={resending}
+              onClick={() => void handleResendConfirmation()}
+              className="font-semibold text-[#1D4ED8] hover:underline disabled:opacity-60 whitespace-nowrap"
+            >
+              {resending ? 'Sending...' : 'Resend link'}
+            </button>
           </div>
         )}
 
@@ -185,7 +232,7 @@ export function AuthPage() {
                   className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-[#0F172A] focus:border-[#1D4ED8] focus:outline-none"
                 />
                 <p className="mt-1 text-xs text-slate-500">
-                  Stored privately. Revealed only after you accept a request or application.
+                  Saved once in your profile and automatically used across your listings and requests.
                 </p>
               </div>
             </>

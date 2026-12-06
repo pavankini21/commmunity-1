@@ -3,12 +3,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { formatSupabaseError, isSchemaSetupError } from '../lib/errors';
+import { formatSupabaseError } from '../lib/errors';
 import { getAccountProfiles } from '../services/profileService';
 import {
   getMyNotifications,
@@ -46,25 +47,42 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [unreadNotifications, setUnreadNotifications] = useState<number>(0);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState<boolean>(false);
 
-  const loadProfilesAndCounts = useCallback(async (userId: string) => {
-    setProfileLoading(true);
-    try {
-      const [{ privateProfile: priv, publicProfile: pub }, notifications] = await Promise.all([
-        getAccountProfiles(userId),
-        getMyNotifications(userId).catch(() => []),
-      ]);
-      setPrivateProfile(priv);
-      setPublicProfile(pub);
-      setSchemaError(null);
-      setUnreadNotifications(notifications.filter((n) => !n.is_read).length);
-    } catch (err) {
-      if (isSchemaSetupError(err)) {
-        setSchemaError(formatSupabaseError(err));
-      }
-    } finally {
-      setProfileLoading(false);
-    }
+  const activeUserIdRef = useRef<string | null>(null);
+
+  const resetAccountState = useCallback(() => {
+    setPrivateProfile(null);
+    setPublicProfile(null);
+    setUnreadNotifications(0);
+    setSchemaError(null);
+    setProfileLoading(false);
   }, []);
+
+  const loadProfilesAndCounts = useCallback(
+    async (userId: string) => {
+      activeUserIdRef.current = userId;
+      setProfileLoading(true);
+      try {
+        const [{ privateProfile: priv, publicProfile: pub }, notifications] = await Promise.all([
+          getAccountProfiles(userId),
+          getMyNotifications(userId).catch(() => []),
+        ]);
+        // Discard stale responses if the user signed out or switched accounts mid-request
+        if (activeUserIdRef.current !== userId) return;
+        setPrivateProfile(priv);
+        setPublicProfile(pub);
+        setSchemaError(null);
+        setUnreadNotifications(notifications.filter((n) => !n.is_read).length);
+      } catch (err) {
+        if (activeUserIdRef.current !== userId) return;
+        setSchemaError(formatSupabaseError(err, 'Could not load your account profile.'));
+      } finally {
+        if (activeUserIdRef.current === userId) {
+          setProfileLoading(false);
+        }
+      }
+    },
+    []
+  );
 
   const refreshProfiles = useCallback(async () => {
     if (!session?.user?.id) return;
@@ -72,12 +90,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session?.user?.id, loadProfilesAndCounts]);
 
   const refreshNotificationsCount = useCallback(async () => {
-    if (!session?.user?.id) {
+    const uid = session?.user?.id;
+    if (!uid) {
       setUnreadNotifications(0);
       return;
     }
     try {
-      const list = await getMyNotifications(session.user.id);
+      const list = await getMyNotifications(uid);
+      if (activeUserIdRef.current !== uid) return;
       setUnreadNotifications(list.filter((n) => !n.is_read).length);
     } catch {
       // Ignore silent count refresh failure
@@ -96,14 +116,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .getSession()
       .then(({ data }) => {
         if (!mounted) return;
-        setSession(data.session ?? null);
+        const nextSession = data.session ?? null;
+        setSession(nextSession);
         setLoading(false);
-        if (data.session?.user?.id) {
-          void loadProfilesAndCounts(data.session.user.id);
+        if (nextSession?.user?.id) {
+          void loadProfilesAndCounts(nextSession.user.id);
+        } else {
+          activeUserIdRef.current = null;
+          resetAccountState();
         }
       })
       .catch(() => {
         if (!mounted) return;
+        activeUserIdRef.current = null;
+        resetAccountState();
         setLoading(false);
       });
 
@@ -112,15 +138,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (event === 'PASSWORD_RECOVERY') {
         setPasswordRecoveryMode(true);
       }
+
+      const prevUserId = activeUserIdRef.current;
+      const nextUserId = nextSession?.user?.id ?? null;
+
       setSession(nextSession);
       setLoading(false);
 
-      if (nextSession?.user?.id) {
-        void loadProfilesAndCounts(nextSession.user.id);
+      if (nextUserId) {
+        // Clear previous account data immediately before loading the new account
+        if (prevUserId !== nextUserId) {
+          resetAccountState();
+        }
+        void loadProfilesAndCounts(nextUserId);
       } else {
-        setPrivateProfile(null);
-        setPublicProfile(null);
-        setUnreadNotifications(0);
+        activeUserIdRef.current = null;
+        resetAccountState();
       }
     });
 
@@ -128,7 +161,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       mounted = false;
       authListener.subscription.unsubscribe();
     };
-  }, [loadProfilesAndCounts]);
+  }, [loadProfilesAndCounts, resetAccountState]);
 
   useEffect(() => {
     if (!session?.user?.id || !isSupabaseConfigured) return;
@@ -139,13 +172,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session?.user?.id]);
 
   const signOut = useCallback(async () => {
-    if (!supabase) return;
-    await supabase.auth.signOut();
+    activeUserIdRef.current = null;
+    if (supabase) {
+      await supabase.auth.signOut({ scope: 'local' });
+    }
     setSession(null);
-    setPrivateProfile(null);
-    setPublicProfile(null);
-    setUnreadNotifications(0);
-  }, []);
+    setPasswordRecoveryMode(false);
+    resetAccountState();
+  }, [resetAccountState]);
 
   const clearPasswordRecovery = useCallback(() => {
     setPasswordRecoveryMode(false);

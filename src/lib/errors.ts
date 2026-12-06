@@ -28,13 +28,13 @@ export function formatSupabaseError(error: unknown, fallback = 'An unexpected er
     return 'You cannot submit an application or hiring request to yourself.';
   }
   if (message.includes('CONTACT_LOCKED')) {
-    return 'Contact details remain private until the request is accepted.';
+    return 'Contact details are unavailable for rejected requests.';
   }
   if (message.includes('idx_worker_listings_unique_active_trade')) {
     return 'You already have an active listing for this trade. Edit or pause your existing listing instead.';
   }
   if (message.includes('idx_requests_unique_job_target') || message.includes('idx_requests_unique_worker_target')) {
-    return 'You already have an active or pending request for this listing.';
+    return 'You already have an active request for this listing.';
   }
   if (code === '23505' || lowerMsg.includes('duplicate key')) {
     return 'A duplicate record already exists. Please update the existing entry instead.';
@@ -46,6 +46,10 @@ export function formatSupabaseError(error: unknown, fallback = 'An unexpected er
     code === 'PGRST205' ||
     code === 'PGRST204' ||
     code === 'PGRST202' ||
+    lowerMsg.includes('work_posts_status_check') ||
+    lowerMsg.includes('worker_listings_status_check') ||
+    lowerMsg.includes('work_posts_schedule_type_check') ||
+    lowerMsg.includes('worker_listings_availability_mode_check') ||
     lowerMsg.includes('does not exist') ||
     lowerMsg.includes('schema cache') ||
     lowerMsg.includes('permission denied for view') ||

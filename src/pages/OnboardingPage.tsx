@@ -73,7 +73,14 @@ export function OnboardingPage() {
       await refreshProfiles();
       setSavedReady(true);
     } catch (err) {
-      setError(formatSupabaseError(err, 'Could not save your profile details.'));
+      const msg = formatSupabaseError(err, 'Could not save your profile details.');
+      if (msg.includes('Permission denied')) {
+        setError(
+          'Permission denied while saving your profile. Please sign out and sign in again, or re-run supabase/migrations/001_localjob_schema.sql in your Supabase SQL Editor to clear older table policies.'
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setSubmitting(false);
     }

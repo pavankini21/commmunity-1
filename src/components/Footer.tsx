@@ -22,8 +22,14 @@ export function Footer() {
           <Link to="/find-workers" className="hover:text-[#1D4ED8] whitespace-nowrap">
             {t('nav_find_workers')}
           </Link>
-          <Link to="/my-listings" className="hover:text-[#1D4ED8] whitespace-nowrap">
-            {t('nav_my_listings')}
+          <Link to="/requests" className="hover:text-[#1D4ED8] whitespace-nowrap">
+            {t('nav_requests')}
+          </Link>
+          <Link to="/active-work" className="hover:text-[#1D4ED8] whitespace-nowrap">
+            {t('nav_active_work')}
+          </Link>
+          <Link to="/work-history" className="hover:text-[#1D4ED8] whitespace-nowrap">
+            {t('nav_work_history')}
           </Link>
         </nav>
       </div>

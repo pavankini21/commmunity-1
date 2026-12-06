@@ -11,6 +11,8 @@ import { OnboardingPage } from './pages/OnboardingPage';
 import { FindWorkPage } from './pages/FindWorkPage';
 import { FindWorkersPage } from './pages/FindWorkersPage';
 import { RequestsPage } from './pages/RequestsPage';
+import { ActiveWorkPage } from './pages/ActiveWorkPage';
+import { WorkHistoryPage } from './pages/WorkHistoryPage';
 import { MyListingsPage } from './pages/MyListingsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -56,6 +58,22 @@ export default function App() {
                   element={
                     <ProtectedRoute>
                       <RequestsPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/active-work"
+                  element={
+                    <ProtectedRoute>
+                      <ActiveWorkPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/work-history"
+                  element={
+                    <ProtectedRoute>
+                      <WorkHistoryPage />
                     </ProtectedRoute>
                   }
                 />

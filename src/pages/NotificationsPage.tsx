@@ -55,7 +55,18 @@ export function NotificationsPage() {
       }
     }
     if (navigateToRequest && n.request_id) {
-      navigate(`/requests?requestId=${encodeURIComponent(n.request_id)}`);
+      const encodedId = encodeURIComponent(n.request_id);
+      if (
+        n.notification_type === 'work_started' ||
+        n.notification_type === 'work_completed_submitted' ||
+        n.notification_type === 'issue_reported'
+      ) {
+        navigate(`/active-work?requestId=${encodedId}`);
+      } else if (n.notification_type === 'completion_confirmed') {
+        navigate(`/work-history?requestId=${encodedId}`);
+      } else {
+        navigate(`/requests?requestId=${encodedId}`);
+      }
     }
   };
 

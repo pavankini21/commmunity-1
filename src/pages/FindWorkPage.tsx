@@ -1,25 +1,12 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Calendar, MapPin, Plus, Search, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { Calendar, MapPin, Phone, Plus, Search, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import {
-  PAYMENT_UNITS,
-  SCHEDULE_TYPES,
-  TRADE_CATEGORIES,
-  type PaymentUnit,
-  type ScheduleType,
-  type WorkPost,
-  type WorkerListing,
-} from '../types/database';
-import { searchOpenJobs, type JobSearchTab } from '../services/jobService';
-import { getMyWorkerListings } from '../services/workerService';
-import { createWorkRequest } from '../services/requestService';
-import { getPublicImageUrl } from '../services/storageService';
-import {
-  formatEstimatedTotal,
-  formatPerWorkerRate,
-} from '../utils/payment';
-import { getRemainingVacancies } from '../utils/booking';
+import type { ContactDetails, WorkPost } from '../types/database';
+import { searchOpenJobs } from '../services/jobService';
+import { createWorkRequest, getOwnerContactDetails } from '../services/requestService';
+import { formatReadableDate } from '../utils/dates';
 import { formatSupabaseError } from '../lib/errors';
 import { WorkPostFormModal } from '../features/jobs/WorkPostFormModal';
 import {
@@ -29,41 +16,52 @@ import {
   SuccessBanner,
 } from '../components/StateFeedback';
 
+function formatWorkLocation(job: WorkPost): string {
+  const parts = [job.location, job.area, job.city]
+    .map((p) => p?.trim())
+    .filter((p): p is string => Boolean(p));
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(part);
+    }
+  }
+  return unique.join(', ') || 'Location not specified';
+}
+
+function toTelHref(phone: string): string {
+  return `tel:${phone.replace(/[^\d+]/g, '')}`;
+}
+
 export function FindWorkPage() {
   const { user, publicProfile } = useAuth();
   const { t } = useLanguage();
 
-  const [tab, setTab] = useState<JobSearchTab>('related');
-  const [myListings, setMyListings] = useState<WorkerListing[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
   const [jobs, setJobs] = useState<WorkPost[]>([]);
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<ReactNode | null>(null);
 
-  // Filters
-  const [q, setQ] = useState('');
-  const [tradeOption, setTradeOption] = useState('');
-  const [customTradeFilter, setCustomTradeFilter] = useState('');
-  const tradeCategory = tradeOption === '__custom__' ? customTradeFilter.trim() : tradeOption;
-  const [city, setCity] = useState('');
-  const [skill, setSkill] = useState('');
-  const [paymentUnit, setPaymentUnit] = useState<PaymentUnit | ''>('');
-  const [duration, setDuration] = useState('');
-  const [scheduleType, setScheduleType] = useState<ScheduleType | ''>('');
-  const [startDate, setStartDate] = useState('');
-
-  // Modals
-  const [applyTarget, setApplyTarget] = useState<WorkPost | null>(null);
-  const [applyMessage, setApplyMessage] = useState('');
-  const [applySubmitting, setApplySubmitting] = useState(false);
-  const [applyError, setApplyError] = useState<string | null>(null);
   const [showPostModal, setShowPostModal] = useState(false);
 
+  // Contact & Work Request Modal
+  const [contactTarget, setContactTarget] = useState<WorkPost | null>(null);
+  const [contactDetails, setContactDetails] = useState<ContactDetails | null>(null);
+  const [contactLoading, setContactLoading] = useState(false);
+  const [contactError, setContactError] = useState<string | null>(null);
+  const [requestMessage, setRequestMessage] = useState('');
+  const [requestSubmitting, setRequestSubmitting] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
+
   const loadJobs = useCallback(
-    async (targetPage: number, append: boolean, listingsOverride?: WorkerListing[]) => {
+    async (targetPage: number, append: boolean, qOverride?: string) => {
       if (!user) return;
       if (append) {
         setLoadingMore(true);
@@ -73,22 +71,11 @@ export function FindWorkPage() {
       setError(null);
 
       try {
-        const activeUserListings = listingsOverride ?? myListings;
         const result = await searchOpenJobs({
-          filters: {
-            q,
-            tradeCategory,
-            city,
-            skill,
-            paymentUnit,
-            duration,
-            scheduleType,
-            startDate,
-          },
-          tab,
+          filters: { q: qOverride !== undefined ? qOverride : searchQuery },
+          tab: 'all',
           currentUserId: user.id,
-          myListings: activeUserListings,
-          profileCity: publicProfile?.city,
+          myListings: [],
           page: targetPage,
           pageSize: 12,
         });
@@ -97,112 +84,85 @@ export function FindWorkPage() {
         setHasMore(result.hasMore);
         setPage(targetPage);
       } catch (err) {
-        setError(formatSupabaseError(err, 'Could not fetch open jobs.'));
+        setError(formatSupabaseError(err, 'Could not load open work posts.'));
       } finally {
         setLoading(false);
         setLoadingMore(false);
       }
     },
-    [
-      user,
-      myListings,
-      q,
-      tradeCategory,
-      city,
-      skill,
-      paymentUnit,
-      duration,
-      scheduleType,
-      startDate,
-      tab,
-      publicProfile?.city,
-    ]
+    [user, searchQuery]
   );
 
   useEffect(() => {
-    if (!user) return;
-    let active = true;
-    getMyWorkerListings(user.id)
-      .then((list) => {
-        if (!active) return;
-        setMyListings(list);
-        void loadJobs(0, false, list);
-      })
-      .catch(() => {
-        if (!active) return;
-        void loadJobs(0, false, []);
-      });
-    return () => {
-      active = false;
-    };
-    // Initial load when user or tab changes; filter submission triggers loadJobs explicitly
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, tab]);
-
-  const handleFilterSubmit = (e: FormEvent) => {
-    e.preventDefault();
     void loadJobs(0, false);
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
-  const handleClearFilters = () => {
-    setQ('');
-    setTradeOption('');
-    setCustomTradeFilter('');
-    setCity('');
-    setSkill('');
-    setPaymentUnit('');
-    setDuration('');
-    setScheduleType('');
-    setStartDate('');
-    setTimeout(() => {
-      if (!user) return;
-      void searchOpenJobs({
-        filters: {},
-        tab,
-        currentUserId: user.id,
-        myListings,
-        profileCity: publicProfile?.city,
-        page: 0,
-        pageSize: 12,
-      })
-        .then((res) => {
-          setJobs(res.items);
-          setHasMore(res.hasMore);
-          setPage(0);
-          setError(null);
-        })
-        .catch((err) => setError(formatSupabaseError(err)));
-    }, 0);
-  };
-
-  const handleApplySubmit = async (e: FormEvent) => {
+  const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (!applyTarget || applySubmitting) return;
-    setApplyError(null);
-    setApplySubmitting(true);
+    void loadJobs(0, false, searchQuery);
+  };
+
+  const handleClearSearch = () => {
+    setSearchQuery('');
+    void loadJobs(0, false, '');
+  };
+
+  const handleOpenContact = async (job: WorkPost) => {
+    setContactTarget(job);
+    setContactDetails(
+      job.contact_phone
+        ? {
+            participant_user_id: job.user_id,
+            display_name: '',
+            phone: job.contact_phone,
+            email: '',
+          }
+        : null
+    );
+    setContactError(null);
+    setRequestMessage('');
+    setRequestError(null);
+    setContactLoading(!job.contact_phone);
     try {
-      await createWorkRequest({
-        workPostId: applyTarget.id,
-        message: applyMessage,
-        requestedStartAt: applyTarget.start_at,
-        requestedEndAt: applyTarget.end_at,
+      const details = await getOwnerContactDetails({ workPostId: job.id });
+      setContactDetails({
+        ...details,
+        phone: details.phone || job.contact_phone || '',
       });
-      setFeedback(`Application sent for "${applyTarget.title}".`);
-      setApplyTarget(null);
-      setApplyMessage('');
-    } catch (err) {
-      setApplyError(formatSupabaseError(err, 'Could not submit application.'));
+    } catch {
+      if (!job.contact_phone) {
+        setContactError(null);
+      }
     } finally {
-      setApplySubmitting(false);
+      setContactLoading(false);
     }
   };
 
-  const activeTradeSummary = Array.from(
-    new Set(myListings.filter((l) => l.status === 'Active').map((l) => l.trade_category))
-  );
+  const handleSendWorkRequest = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!contactTarget || requestSubmitting) return;
+    setRequestError(null);
+    setRequestSubmitting(true);
+    try {
+      await createWorkRequest({
+        workPostId: contactTarget.id,
+        message: requestMessage.trim(),
+        requestedStartAt: contactTarget.start_at,
+        requestedEndAt: null,
+      });
+      setFeedback(`Work request sent for "${contactTarget.title}".`);
+      setContactTarget(null);
+      setRequestMessage('');
+    } catch (err) {
+      setRequestError(formatSupabaseError(err, 'Could not send work request.'));
+    } finally {
+      setRequestSubmitting(false);
+    }
+  };
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
       {/* Header */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
@@ -222,213 +182,44 @@ export function FindWorkPage() {
         </button>
       </div>
 
-      {/* Tabs */}
-      <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3">
-        <div role="tablist" aria-label="Job feed view" className="inline-flex rounded-lg bg-slate-100 p-1">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'related'}
-            onClick={() => setTab('related')}
-            className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap ${
-              tab === 'related'
-                ? 'bg-white text-[#1D4ED8] shadow-sm'
-                : 'text-slate-600 hover:text-[#0F172A]'
-            }`}
-          >
-            {t('tab_related_work')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'all'}
-            onClick={() => setTab('all')}
-            className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap ${
-              tab === 'all'
-                ? 'bg-white text-[#1D4ED8] shadow-sm'
-                : 'text-slate-600 hover:text-[#0F172A]'
-            }`}
-          >
-            {t('tab_all_open_work')}
-          </button>
-        </div>
-
-        {tab === 'related' && (
-          <p className="text-xs text-slate-600">
-            {activeTradeSummary.length > 0
-              ? `Filtered by your active trades: ${activeTradeSummary.join(', ')}`
-              : publicProfile?.city
-                ? `Showing open jobs in ${publicProfile.city}`
-                : 'Showing open jobs (add a worker trade listing to narrow Related Work)'}
-          </p>
-        )}
-      </div>
-
-      {/* Filter Bar */}
-      <form
-        onSubmit={handleFilterSubmit}
-        className="mt-5 rounded-xl border border-slate-200 bg-white p-4"
-      >
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
+      {/* Single Simple Search Bar */}
+      <form onSubmit={handleSearchSubmit} className="mt-6">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+          <div className="relative flex-1">
             <label htmlFor="fw-search" className="sr-only">
-              Search jobs
+              Search work
             </label>
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                aria-hidden="true"
-              />
-              <input
-                id="fw-search"
-                type="text"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder={t('filter_search_placeholder')}
-                className="h-10 w-full rounded-lg border border-slate-300 pl-9 pr-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-              />
-            </div>
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              id="fw-search"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search by work title, description, or location..."
+              className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-10 pr-4 text-sm text-[#0F172A] placeholder:text-slate-400 focus:border-[#1D4ED8] focus:outline-none"
+            />
           </div>
 
-          <div>
-            <label htmlFor="fw-trade" className="sr-only">
-              Trade category
-            </label>
-            <select
-              id="fw-trade"
-              value={tradeOption}
-              onChange={(e) => setTradeOption(e.target.value)}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-            >
-              <option value="">{t('filter_trade_all')}</option>
-              {TRADE_CATEGORIES.map((trade) => (
-                <option key={trade} value={trade}>
-                  {trade}
-                </option>
-              ))}
-              <option value="__custom__">{t('filter_trade_custom')}</option>
-            </select>
-            {tradeOption === '__custom__' && (
-              <input
-                id="fw-custom-trade"
-                type="text"
-                value={customTradeFilter}
-                onChange={(e) => setCustomTradeFilter(e.target.value)}
-                placeholder="Type of work needed..."
-                aria-label="Custom work type filter"
-                className="mt-2 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-              />
+          <div className="flex items-center gap-2">
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                className="h-11 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Clear
+              </button>
             )}
-          </div>
-
-          <div>
-            <label htmlFor="fw-city" className="sr-only">
-              City or area
-            </label>
-            <input
-              id="fw-city"
-              type="text"
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              placeholder={t('filter_city_placeholder')}
-              className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="fw-skill" className="sr-only">
-              Skill keyword
-            </label>
-            <input
-              id="fw-skill"
-              type="text"
-              value={skill}
-              onChange={(e) => setSkill(e.target.value)}
-              placeholder={t('filter_skill_placeholder')}
-              className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="fw-payment" className="sr-only">
-              Payment unit
-            </label>
-            <select
-              id="fw-payment"
-              value={paymentUnit}
-              onChange={(e) => setPaymentUnit(e.target.value as PaymentUnit | '')}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
+            <button
+              type="submit"
+              className="h-11 rounded-lg bg-[#1D4ED8] px-6 text-sm font-semibold text-white hover:bg-[#1E40AF] whitespace-nowrap"
             >
-              <option value="">{t('filter_payment_all')}</option>
-              {PAYMENT_UNITS.map((unit) => (
-                <option key={unit.value} value={unit.value}>
-                  {unit.label}
-                </option>
-              ))}
-            </select>
+              Search
+            </button>
           </div>
-
-          <div>
-            <label htmlFor="fw-duration" className="sr-only">
-              Duration
-            </label>
-            <input
-              id="fw-duration"
-              type="text"
-              value={duration}
-              onChange={(e) => setDuration(e.target.value)}
-              placeholder="Duration (e.g. 2 days)"
-              className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="fw-sched" className="sr-only">
-              Schedule type
-            </label>
-            <select
-              id="fw-sched"
-              value={scheduleType}
-              onChange={(e) => setScheduleType(e.target.value as ScheduleType | '')}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-            >
-              <option value="">All Schedules</option>
-              {SCHEDULE_TYPES.map((s) => (
-                <option key={s.value} value={s.value}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="fw-date" className="sr-only">
-              Start date from
-            </label>
-            <input
-              id="fw-date"
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm focus:border-[#1D4ED8] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            onClick={handleClearFilters}
-            className="h-9 rounded-lg border border-slate-300 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            {t('filter_clear')}
-          </button>
-          <button
-            type="submit"
-            className="h-9 rounded-lg bg-[#1D4ED8] px-4 text-xs font-semibold text-white hover:bg-[#1E40AF]"
-          >
-            Search Open Jobs
-          </button>
         </div>
       </form>
 
@@ -444,132 +235,81 @@ export function FindWorkPage() {
         </div>
       )}
 
-      {/* Results */}
+      {/* Simple Work Cards */}
       <div className="mt-6">
         {loading ? (
           <LoadingCards />
         ) : jobs.length === 0 ? (
           <EmptyState
-            title={t('empty_jobs_title')}
-            description={t('empty_jobs_desc')}
-            actionLabel={tab === 'related' ? 'View All Open Work' : t('filter_clear')}
-            onAction={() => {
-              if (tab === 'related') {
-                setTab('all');
-              } else {
-                handleClearFilters();
-              }
-            }}
+            title="No open work found"
+            description="No matching work opportunities are available right now."
+            actionLabel={searchQuery ? 'Clear Search' : undefined}
+            onAction={searchQuery ? handleClearSearch : undefined}
           />
         ) : (
           <>
             <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-              {jobs.map((job) => {
-                const remaining = getRemainingVacancies(job.workers_required, job.filled_count);
-                const jobPhotoUrl = getPublicImageUrl(job.cover_image_path);
-                return (
-                  <article
-                    key={job.id}
-                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 transition-colors hover:border-blue-300"
-                  >
-                    <div>
-                      {/* Clean unboxed metadata row */}
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-slate-500">
-                        <span className="font-semibold text-[#1D4ED8]">{job.trade_category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{job.schedule_type}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>Duration: {job.duration || 'Flexible'}</span>
-                      </div>
+              {jobs.map((job) => (
+                <article
+                  key={job.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 transition-colors hover:border-blue-300"
+                >
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#0F172A]">
+                      {job.title}
+                    </h2>
 
-                      <h2 className="mt-2 font-display text-lg font-bold text-[#0F172A]">
-                        {job.title}
-                      </h2>
+                    {job.description && (
+                      <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-slate-600">
+                        {job.description}
+                      </p>
+                    )}
 
-                      <p className="mt-1.5 flex items-center gap-1.5 text-xs text-slate-600">
-                        <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                    <p className="mt-3.5 flex items-center gap-2 text-xs font-medium text-slate-700">
+                      <MapPin className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" aria-hidden="true" />
+                      <span>{formatWorkLocation(job)}</span>
+                    </p>
+
+                    <div className="mt-3 space-y-1 border-t border-slate-100 pt-3 text-xs text-slate-600 tabular-nums">
+                      <p className="flex items-center gap-2">
+                        <Calendar className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" aria-hidden="true" />
                         <span>
-                          {[job.area, job.city].filter(Boolean).join(', ')}
-                          {job.hirer_profile?.display_name
-                            ? ` · Posted by ${job.hirer_profile.display_name}`
-                            : ''}
+                          <strong className="text-[#0F172A]">Work required:</strong>{' '}
+                          {formatReadableDate(job.start_at, 'Flexible')}
                         </span>
                       </p>
-
-                      {jobPhotoUrl && (
-                        <div className="mt-3 h-36 w-full overflow-hidden rounded-lg border border-slate-100 bg-slate-100">
-                          <img
-                            src={jobPhotoUrl}
-                            alt={job.title}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
-                          />
-                        </div>
-                      )}
-
-                      {job.description && (
-                        <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-slate-600">
-                          {job.description}
-                        </p>
-                      )}
-
-                      {job.required_skills.length > 0 && (
-                        <p className="mt-3 text-xs text-slate-600">
-                          <span className="font-semibold text-slate-800">Skills:</span>{' '}
-                          {job.required_skills.join(', ')}
-                        </p>
-                      )}
-
-                      {job.start_at && (
-                        <p className="mt-2 flex items-center gap-1.5 text-xs text-slate-600">
-                          <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
-                          <span>
-                            {new Date(job.start_at).toLocaleString('en-IN', {
-                              dateStyle: 'medium',
-                              timeStyle: 'short',
-                            })}
-                          </span>
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="mt-5 border-t border-slate-100 pt-4">
-                      {/* Per-worker rate & combined total */}
-                      <div className="rounded-lg bg-blue-50/70 p-3 tabular-nums">
-                        <p className="text-sm font-bold text-[#0F172A]">
-                          {formatPerWorkerRate(job.payment_amount_per_worker, job.payment_unit)}
-                        </p>
-                        <p className="mt-0.5 text-xs font-medium text-[#1D4ED8]">
-                          {formatEstimatedTotal(
-                            job.payment_amount_per_worker,
-                            job.workers_required,
-                            job.payment_unit
+                      <p className="pl-5.5 text-slate-500">
+                        Posted: {formatReadableDate(job.created_at)}
+                      </p>
+                      <p className="flex items-center gap-2 pt-1 text-xs text-slate-700">
+                        <Phone className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" aria-hidden="true" />
+                        <span>
+                          <strong className="text-[#0F172A]">Contact No.:</strong>{' '}
+                          {job.contact_phone ? (
+                            <a
+                              href={toTelHref(job.contact_phone)}
+                              className="font-mono font-semibold text-[#1D4ED8] hover:underline"
+                            >
+                              {job.contact_phone}
+                            </a>
+                          ) : (
+                            'Click Contact below'
                           )}
-                        </p>
-                      </div>
-
-                      <div className="mt-3 flex items-center justify-between gap-3">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 tabular-nums">
-                          <Users className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                          {remaining} of {job.workers_required} open
                         </span>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setApplyTarget(job);
-                            setApplyMessage('');
-                            setApplyError(null);
-                          }}
-                          className="h-9 rounded-lg bg-[#1D4ED8] px-4 text-xs font-semibold text-white hover:bg-[#1E40AF] whitespace-nowrap"
-                        >
-                          {t('btn_apply')}
-                        </button>
-                      </div>
+                      </p>
                     </div>
-                  </article>
-                );
-              })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenContact(job)}
+                    className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#1D4ED8] px-4 text-sm font-semibold text-white hover:bg-[#1E40AF]"
+                  >
+                    <Phone className="h-4 w-4" aria-hidden="true" />
+                    {t('btn_contact')}
+                  </button>
+                </article>
+              ))}
             </div>
 
             {hasMore && (
@@ -588,85 +328,96 @@ export function FindWorkPage() {
         )}
       </div>
 
-      {/* Apply Modal */}
-      {applyTarget && (
+      {/* Contact & Request Dialog */}
+      {contactTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/50 p-4 py-6 overflow-y-auto"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="apply-modal-title"
+          aria-labelledby="fw-contact-title"
         >
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-lg">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 id="apply-modal-title" className="font-display text-lg font-bold text-[#0F172A]">
-                Apply for {applyTarget.title}
-              </h2>
+          <div className="my-auto w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-lg">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h2 id="fw-contact-title" className="font-display text-lg font-bold text-[#0F172A]">
+                  {contactTarget.title}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  {formatWorkLocation(contactTarget)} · Work required:{' '}
+                  {formatReadableDate(contactTarget.start_at, 'Flexible')}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setApplyTarget(null)}
-                aria-label="Close application dialog"
+                onClick={() => setContactTarget(null)}
+                aria-label="Close contact dialog"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50/60 p-3 text-xs text-slate-700 tabular-nums">
-              <p className="font-semibold text-[#0F172A]">
-                {formatPerWorkerRate(
-                  applyTarget.payment_amount_per_worker,
-                  applyTarget.payment_unit
-                )}
+            <div className="mt-4 rounded-lg border border-blue-100 bg-blue-50/70 p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[#1D4ED8]">
+                Contact Phone Number
               </p>
-              <p className="mt-0.5 text-[#1D4ED8]">
-                {formatEstimatedTotal(
-                  applyTarget.payment_amount_per_worker,
-                  applyTarget.workers_required,
-                  applyTarget.payment_unit
-                )}{' '}
-                ({applyTarget.workers_required} workers required)
-              </p>
+              {contactLoading ? (
+                <p className="mt-2 text-sm text-slate-600">Loading saved contact number...</p>
+              ) : contactError ? (
+                <div className="mt-2">
+                  <ErrorBanner message={contactError} />
+                </div>
+              ) : contactDetails?.phone ? (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                  <span className="font-mono text-base font-bold text-[#0F172A]">
+                    {contactDetails.phone}
+                  </span>
+                  <a
+                    href={toTelHref(contactDetails.phone)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-4 text-xs font-semibold text-white hover:bg-[#1E40AF]"
+                  >
+                    <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                    Call Now
+                  </a>
+                </div>
+              ) : (
+                <p className="mt-2 text-sm text-slate-600">
+                  Phone number is not available in the saved profile.
+                </p>
+              )}
             </div>
 
-            {applyError && (
-              <div className="mt-4">
-                <ErrorBanner message={applyError} />
-              </div>
-            )}
-
-            <form onSubmit={handleApplySubmit} className="mt-4 space-y-4">
+            <form onSubmit={handleSendWorkRequest} className="mt-5 border-t border-slate-100 pt-4 space-y-3">
               <div>
-                <label htmlFor="apply-msg" className="block text-sm font-semibold text-[#0F172A]">
-                  Message to Hirer (Optional)
+                <label htmlFor="fw-req-msg" className="block text-sm font-semibold text-[#0F172A]">
+                  Send Work Request (Optional)
                 </label>
                 <textarea
-                  id="apply-msg"
-                  rows={3}
-                  value={applyMessage}
-                  onChange={(e) => setApplyMessage(e.target.value)}
-                  placeholder="Mention your relevant experience, tools, and availability."
+                  id="fw-req-msg"
+                  rows={2}
+                  value={requestMessage}
+                  onChange={(e) => setRequestMessage(e.target.value)}
+                  placeholder="Write a short message to confirm availability..."
                   className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#1D4ED8] focus:outline-none"
                 />
               </div>
 
-              <p className="text-xs text-slate-500">
-                Your phone number stays private until the hirer accepts your application.
-              </p>
+              {requestError && <ErrorBanner message={requestError} />}
 
-              <div className="flex justify-end gap-3 border-t border-slate-100 pt-3">
+              <div className="flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setApplyTarget(null)}
+                  onClick={() => setContactTarget(null)}
                   className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                 >
-                  Cancel
+                  Close
                 </button>
                 <button
                   type="submit"
-                  disabled={applySubmitting}
-                  className="h-10 rounded-lg bg-[#1D4ED8] px-5 text-sm font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-60"
+                  disabled={requestSubmitting}
+                  className="h-10 rounded-lg bg-[#1D4ED8] px-4 text-sm font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-60"
                 >
-                  {applySubmitting ? 'Submitting...' : 'Confirm Application'}
+                  {requestSubmitting ? 'Sending...' : 'Send Work Request'}
                 </button>
               </div>
             </form>
@@ -674,7 +425,7 @@ export function FindWorkPage() {
         </div>
       )}
 
-      {/* Post a Job Modal */}
+      {/* Create Work Post Modal */}
       {showPostModal && user && (
         <WorkPostFormModal
           userId={user.id}
@@ -682,7 +433,18 @@ export function FindWorkPage() {
           onClose={() => setShowPostModal(false)}
           onSaved={(savedJob) => {
             setShowPostModal(false);
-            setFeedback(`Job "${savedJob.title}" posted successfully.`);
+            setFeedback(
+              <>
+                Work post &ldquo;{savedJob.title}&rdquo; is now published in Find Work and added to{' '}
+                <Link
+                  to="/requests?tab=posts"
+                  className="font-semibold underline underline-offset-2 hover:text-emerald-950"
+                >
+                  My Requests → My Posts
+                </Link>
+                .
+              </>
+            );
           }}
         />
       )}
