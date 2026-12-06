@@ -94,6 +94,56 @@ CREATE TABLE IF NOT EXISTS public.public_profiles (
   updated_at timestamptz NOT NULL DEFAULT timezone('utc', now())
 );
 
+DO $$
+DECLARE
+  trg record;
+BEGIN
+  IF to_regclass('public.public_profiles') IS NOT NULL THEN
+    FOR trg IN
+      SELECT t.tgname AS trigger_name
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE NOT t.tgisinternal
+        AND n.nspname = 'public'
+        AND c.relname = 'public_profiles'
+        AND t.tgname <> 'trg_public_profiles_updated_at'
+    LOOP
+      EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.public_profiles', trg.trigger_name);
+    END LOOP;
+  END IF;
+END;
+$$;
+
+ALTER TABLE public.public_profiles ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'public_profiles' AND column_name = 'id'
+  ) THEN
+    EXECUTE 'UPDATE public.public_profiles SET user_id = id WHERE user_id IS NULL';
+    EXECUTE $fn$
+      CREATE OR REPLACE FUNCTION public.sync_public_profile_legacy_id()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      SET search_path = ''
+      AS $trg$
+      BEGIN
+        NEW.user_id := COALESCE(NEW.user_id, NEW.id);
+        NEW.id := COALESCE(NEW.id, NEW.user_id);
+        RETURN NEW;
+      END;
+      $trg$;
+    $fn$;
+    EXECUTE 'DROP TRIGGER IF EXISTS trg_public_profiles_sync_legacy_id ON public.public_profiles';
+    EXECUTE 'CREATE TRIGGER trg_public_profiles_sync_legacy_id BEFORE INSERT ON public.public_profiles FOR EACH ROW EXECUTE FUNCTION public.sync_public_profile_legacy_id()';
+  END IF;
+END;
+$$;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_public_profiles_user_id ON public.public_profiles (user_id);
+
+ALTER TABLE public.public_profiles ADD COLUMN IF NOT EXISTS display_name text NOT NULL DEFAULT 'Local User';
 ALTER TABLE public.public_profiles ADD COLUMN IF NOT EXISTS avatar_path text;
 ALTER TABLE public.public_profiles ADD COLUMN IF NOT EXISTS city text NOT NULL DEFAULT '';
 ALTER TABLE public.public_profiles ADD COLUMN IF NOT EXISTS locality text NOT NULL DEFAULT '';
@@ -192,6 +242,8 @@ ALTER TABLE public.worker_listings ADD COLUMN IF NOT EXISTS accepting_requests b
 ALTER TABLE public.worker_listings ADD COLUMN IF NOT EXISTS available_from date;
 ALTER TABLE public.worker_listings ADD COLUMN IF NOT EXISTS cover_image_path text;
 ALTER TABLE public.worker_listings ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'Active';
+ALTER TABLE public.worker_listings ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT timezone('utc', now());
+ALTER TABLE public.worker_listings ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT timezone('utc', now());
 
 -- Relax any legacy NOT NULL or CHECK constraints on retired money columns
 ALTER TABLE public.worker_listings ALTER COLUMN expected_amount_per_worker DROP NOT NULL;
@@ -203,8 +255,22 @@ ALTER TABLE public.worker_listings ALTER COLUMN payment_unit SET DEFAULT NULL;
 
 DO $$
 DECLARE
+  trg record;
   con record;
 BEGIN
+  FOR trg IN
+    SELECT t.tgname AS trigger_name
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE NOT t.tgisinternal
+      AND n.nspname = 'public'
+      AND c.relname = 'worker_listings'
+      AND t.tgname <> 'trg_worker_listings_updated_at'
+  LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.worker_listings', trg.trigger_name);
+  END LOOP;
+
   FOR con IN
     SELECT c.conname
     FROM pg_constraint c
@@ -266,6 +332,19 @@ BEGIN
 END;
 $$;
 
+WITH ranked_active_trades AS (
+  SELECT id, row_number() OVER (
+    PARTITION BY user_id, lower(trim(trade_category))
+    ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST, id DESC
+  ) AS rn
+  FROM public.worker_listings
+  WHERE status = 'Active'
+)
+UPDATE public.worker_listings wl
+SET status = 'Inactive'
+FROM ranked_active_trades r
+WHERE wl.id = r.id AND r.rn > 1;
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_listings_unique_active_trade
   ON public.worker_listings (user_id, normalized_trade)
   WHERE status = 'Active';
@@ -286,7 +365,7 @@ CREATE POLICY "worker_listings_select_visible"
   ON public.worker_listings FOR SELECT
   TO authenticated
   USING (
-    (status = 'Active' AND accepting_requests = true)
+    (lower(trim(COALESCE(status, ''))) = 'active' AND accepting_requests = true)
     OR auth.uid() = user_id
   );
 
@@ -361,8 +440,9 @@ ALTER TABLE public.work_posts ADD COLUMN IF NOT EXISTS schedule_type text NOT NU
 ALTER TABLE public.work_posts ADD COLUMN IF NOT EXISTS start_at timestamptz;
 ALTER TABLE public.work_posts ADD COLUMN IF NOT EXISTS end_at timestamptz;
 ALTER TABLE public.work_posts ADD COLUMN IF NOT EXISTS cover_image_path text;
-
 ALTER TABLE public.work_posts ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'Open';
+ALTER TABLE public.work_posts ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT timezone('utc', now());
+ALTER TABLE public.work_posts ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT timezone('utc', now());
 
 -- Relax any legacy NOT NULL or CHECK constraints on retired money columns
 ALTER TABLE public.work_posts ALTER COLUMN payment_amount_per_worker DROP NOT NULL;
@@ -374,8 +454,24 @@ ALTER TABLE public.work_posts ALTER COLUMN payment_unit SET DEFAULT NULL;
 
 DO $$
 DECLARE
+  trg record;
   con record;
 BEGIN
+  IF to_regclass('public.work_posts') IS NOT NULL THEN
+    FOR trg IN
+      SELECT t.tgname AS trigger_name
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE NOT t.tgisinternal
+        AND n.nspname = 'public'
+        AND c.relname = 'work_posts'
+        AND t.tgname <> 'trg_work_posts_updated_at'
+    LOOP
+      EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.work_posts', trg.trigger_name);
+    END LOOP;
+  END IF;
+
   FOR con IN
     SELECT c.conname
     FROM pg_constraint c
@@ -390,12 +486,29 @@ BEGIN
         OR pg_get_constraintdef(c.oid) ILIKE '%payment_unit%'
         OR pg_get_constraintdef(c.oid) ILIKE '%status%'
         OR pg_get_constraintdef(c.oid) ILIKE '%schedule_type%'
+        OR c.conname IN ('chk_work_posts_status', 'chk_work_posts_schedule_type')
       )
   LOOP
     EXECUTE format('ALTER TABLE public.work_posts DROP CONSTRAINT IF EXISTS %I', con.conname);
   END LOOP;
 END;
 $$;
+
+UPDATE public.work_posts
+SET
+  workers_required = GREATEST(1, LEAST(100, COALESCE(workers_required, 1))),
+  filled_count = GREATEST(0, LEAST(COALESCE(filled_count, 0), GREATEST(1, LEAST(100, COALESCE(workers_required, 1))))),
+  end_at = CASE
+    WHEN end_at IS NOT NULL AND start_at IS NOT NULL AND end_at <= start_at THEN NULL
+    ELSE end_at
+  END
+WHERE workers_required IS NULL
+   OR workers_required < 1
+   OR workers_required > 100
+   OR filled_count IS NULL
+   OR filled_count < 0
+   OR filled_count > workers_required
+   OR (end_at IS NOT NULL AND start_at IS NOT NULL AND end_at <= start_at);
 
 UPDATE public.work_posts
 SET status = CASE
@@ -539,6 +652,87 @@ ALTER TABLE public.requests ADD COLUMN IF NOT EXISTS started_at timestamptz;
 ALTER TABLE public.requests ADD COLUMN IF NOT EXISTS completion_submitted_at timestamptz;
 ALTER TABLE public.requests ADD COLUMN IF NOT EXISTS completed_at timestamptz;
 ALTER TABLE public.requests ADD COLUMN IF NOT EXISTS issue_reported_at timestamptz;
+ALTER TABLE public.requests ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT timezone('utc', now());
+ALTER TABLE public.requests ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT timezone('utc', now());
+
+ALTER TABLE public.requests ALTER COLUMN work_post_id DROP NOT NULL;
+ALTER TABLE public.requests ALTER COLUMN worker_listing_id DROP NOT NULL;
+ALTER TABLE public.requests ALTER COLUMN worker_id DROP NOT NULL;
+ALTER TABLE public.requests ALTER COLUMN hirer_id DROP NOT NULL;
+ALTER TABLE public.requests ALTER COLUMN requested_start_at DROP NOT NULL;
+ALTER TABLE public.requests ALTER COLUMN requested_end_at DROP NOT NULL;
+ALTER TABLE public.requests ALTER COLUMN message SET DEFAULT '';
+
+-- Drop any legacy triggers, check constraints, and non-partial unique constraints on requests before normalizing data
+DO $$
+DECLARE
+  trg record;
+  con record;
+  idx record;
+BEGIN
+  FOR trg IN
+    SELECT t.tgname AS trigger_name
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE NOT t.tgisinternal
+      AND n.nspname = 'public'
+      AND c.relname = 'requests'
+      AND t.tgname <> 'trg_requests_updated_at'
+  LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.requests', trg.trigger_name);
+  END LOOP;
+
+  FOR con IN
+    SELECT c.conname
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname = 'public'
+      AND t.relname = 'requests'
+      AND c.contype IN ('c', 'u')
+  LOOP
+    EXECUTE format('ALTER TABLE public.requests DROP CONSTRAINT IF EXISTS %I', con.conname);
+  END LOOP;
+
+  FOR idx IN
+    SELECT i.relname AS index_name
+    FROM pg_index x
+    JOIN pg_class t ON t.oid = x.indrelid
+    JOIN pg_class i ON i.oid = x.indexrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname = 'public'
+      AND t.relname = 'requests'
+      AND x.indisunique = true
+      AND x.indisprimary = false
+      AND i.relname NOT IN ('idx_requests_unique_job_target', 'idx_requests_unique_worker_target')
+  LOOP
+    EXECUTE format('DROP INDEX IF EXISTS public.%I', idx.index_name);
+  END LOOP;
+
+  FOR con IN
+    SELECT DISTINCT c.conname
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+    WHERE n.nspname = 'public'
+      AND t.relname = 'requests'
+      AND c.contype = 'f'
+      AND a.attname IN ('work_post_id', 'worker_listing_id')
+  LOOP
+    EXECUTE format('ALTER TABLE public.requests DROP CONSTRAINT IF EXISTS %I', con.conname);
+  END LOOP;
+END;
+$$;
+
+ALTER TABLE public.requests
+  ADD CONSTRAINT fk_requests_work_post
+  FOREIGN KEY (work_post_id) REFERENCES public.work_posts(id) ON DELETE CASCADE NOT VALID;
+
+ALTER TABLE public.requests
+  ADD CONSTRAINT fk_requests_worker_listing
+  FOREIGN KEY (worker_listing_id) REFERENCES public.worker_listings(id) ON DELETE CASCADE NOT VALID;
 
 -- Backfill worker_id and hirer_id on existing rows
 UPDATE public.requests
@@ -547,25 +741,12 @@ SET
   hirer_id = CASE WHEN work_post_id IS NOT NULL THEN receiver_id ELSE sender_id END
 WHERE worker_id IS NULL OR hirer_id IS NULL;
 
--- Drop old status check constraint & legacy indexes before normalizing status names
-DO $$
-DECLARE
-  con record;
-BEGIN
-  FOR con IN
-    SELECT c.conname
-    FROM pg_constraint c
-    JOIN pg_class t ON t.oid = c.conrelid
-    JOIN pg_namespace n ON n.oid = t.relnamespace
-    WHERE n.nspname = 'public'
-      AND t.relname = 'requests'
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) ILIKE '%status%'
-  LOOP
-    EXECUTE format('ALTER TABLE public.requests DROP CONSTRAINT IF EXISTS %I', con.conname);
-  END LOOP;
-END;
-$$;
+-- Sanitize legacy timestamps if end_at <= start_at
+UPDATE public.requests
+SET requested_end_at = NULL
+WHERE requested_end_at IS NOT NULL
+  AND requested_start_at IS NOT NULL
+  AND requested_end_at <= requested_start_at;
 
 DROP INDEX IF EXISTS public.idx_requests_unique_job_target;
 DROP INDEX IF EXISTS public.idx_requests_unique_worker_target;
@@ -574,12 +755,12 @@ DROP INDEX IF EXISTS public.idx_requests_schedule_lookup;
 -- Normalize any legacy request statuses to the 7 standard statuses
 UPDATE public.requests
 SET status = CASE
-  WHEN lower(trim(status)) IN ('pending', 'request sent', 'sent') THEN 'Request Sent'
-  WHEN lower(trim(status)) = 'accepted' THEN 'Accepted'
-  WHEN lower(trim(status)) IN ('rejected', 'cancelled', 'canceled', 'declined') THEN 'Rejected'
+  WHEN lower(trim(status)) IN ('applied', 'pending', 'request sent', 'request_sent', 'sent') THEN 'Request Sent'
+  WHEN lower(trim(status)) IN ('accepted', 'approved', 'hired') THEN 'Accepted'
+  WHEN lower(trim(status)) IN ('rejected', 'cancelled', 'canceled', 'declined', 'withdrawn') THEN 'Rejected'
   WHEN lower(trim(status)) IN ('in progress', 'in_progress', 'started') THEN 'In Progress'
-  WHEN lower(trim(status)) IN ('awaiting confirmation', 'completed — awaiting confirmation', 'completed_awaiting_confirmation') THEN 'Awaiting Confirmation'
-  WHEN lower(trim(status)) IN ('completed', 'confirmed') THEN 'Completed'
+  WHEN lower(trim(status)) IN ('awaiting confirmation', 'awaiting_confirmation', 'completed — awaiting confirmation', 'completed_awaiting_confirmation') THEN 'Awaiting Confirmation'
+  WHEN lower(trim(status)) IN ('completed', 'confirmed', 'done') THEN 'Completed'
   WHEN lower(trim(status)) IN ('issue reported', 'disputed', 'issue_reported') THEN 'Issue Reported'
   ELSE 'Request Sent'
 END
@@ -608,6 +789,49 @@ ALTER TABLE public.requests
     )
   );
 
+ALTER TABLE public.requests
+  ADD CONSTRAINT chk_requests_distinct_participants CHECK (sender_id <> receiver_id) NOT VALID;
+
+ALTER TABLE public.requests
+  ADD CONSTRAINT chk_requests_exactly_one_target CHECK (
+    (work_post_id IS NOT NULL AND worker_listing_id IS NULL) OR
+    (work_post_id IS NULL AND worker_listing_id IS NOT NULL)
+  ) NOT VALID;
+
+ALTER TABLE public.requests
+  ADD CONSTRAINT chk_requests_time_window CHECK (
+    requested_end_at IS NULL OR requested_start_at IS NULL OR requested_end_at > requested_start_at
+  ) NOT VALID;
+
+-- Deduplicate any active duplicate requests before creating partial unique indexes
+WITH ranked_jobs AS (
+  SELECT id, row_number() OVER (
+    PARTITION BY sender_id, work_post_id
+    ORDER BY created_at DESC NULLS LAST, id DESC
+  ) AS rn
+  FROM public.requests
+  WHERE work_post_id IS NOT NULL
+    AND status IN ('Request Sent', 'Accepted', 'In Progress', 'Awaiting Confirmation')
+)
+UPDATE public.requests r
+SET status = 'Rejected'
+FROM ranked_jobs rj
+WHERE r.id = rj.id AND rj.rn > 1;
+
+WITH ranked_workers AS (
+  SELECT id, row_number() OVER (
+    PARTITION BY sender_id, worker_listing_id
+    ORDER BY created_at DESC NULLS LAST, id DESC
+  ) AS rn
+  FROM public.requests
+  WHERE worker_listing_id IS NOT NULL
+    AND status IN ('Request Sent', 'Accepted', 'In Progress', 'Awaiting Confirmation')
+)
+UPDATE public.requests r
+SET status = 'Rejected'
+FROM ranked_workers rw
+WHERE r.id = rw.id AND rw.rn > 1;
+
 -- Prevent duplicate active requests for the same target
 CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_unique_job_target
   ON public.requests (sender_id, work_post_id)
@@ -634,7 +858,7 @@ CREATE POLICY "work_posts_select_visible"
   ON public.work_posts FOR SELECT
   TO authenticated
   USING (
-    (status = 'Open' AND filled_count < workers_required)
+    (lower(trim(COALESCE(status, ''))) IN ('open', 'active') AND filled_count < workers_required)
     OR auth.uid() = user_id
     OR EXISTS (
       SELECT 1 FROM public.requests r
@@ -666,7 +890,12 @@ DROP POLICY IF EXISTS "requests_select_participants" ON public.requests;
 CREATE POLICY "requests_select_participants"
   ON public.requests FOR SELECT
   TO authenticated
-  USING (auth.uid() = sender_id OR auth.uid() = receiver_id);
+  USING (
+    auth.uid() = sender_id
+    OR auth.uid() = receiver_id
+    OR auth.uid() = worker_id
+    OR auth.uid() = hirer_id
+  );
 
 DROP TRIGGER IF EXISTS trg_requests_updated_at ON public.requests;
 CREATE TRIGGER trg_requests_updated_at
@@ -698,10 +927,32 @@ CREATE TABLE IF NOT EXISTS public.notifications (
   created_at timestamptz NOT NULL DEFAULT timezone('utc', now())
 );
 
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS request_id uuid REFERENCES public.requests(id) ON DELETE CASCADE;
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS notification_type text NOT NULL DEFAULT 'request_received';
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS title text NOT NULL DEFAULT 'Notification';
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS message text NOT NULL DEFAULT '';
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS is_read boolean NOT NULL DEFAULT false;
+ALTER TABLE public.notifications ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT timezone('utc', now());
+
 DO $$
 DECLARE
+  trg record;
   con record;
 BEGIN
+  IF to_regclass('public.notifications') IS NOT NULL THEN
+    FOR trg IN
+      SELECT t.tgname AS trigger_name
+      FROM pg_trigger t
+      JOIN pg_class c ON c.oid = t.tgrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE NOT t.tgisinternal
+        AND n.nspname = 'public'
+        AND c.relname = 'notifications'
+    LOOP
+      EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.notifications', trg.trigger_name);
+    END LOOP;
+  END IF;
+
   FOR con IN
     SELECT c.conname
     FROM pg_constraint c
@@ -710,12 +961,33 @@ BEGIN
     WHERE n.nspname = 'public'
       AND t.relname = 'notifications'
       AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) ILIKE '%notification_type%'
+      AND (
+        pg_get_constraintdef(c.oid) ILIKE '%notification_type%'
+        OR c.conname = 'chk_notifications_type'
+      )
+  LOOP
+    EXECUTE format('ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS %I', con.conname);
+  END LOOP;
+
+  FOR con IN
+    SELECT DISTINCT c.conname
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)
+    WHERE n.nspname = 'public'
+      AND t.relname = 'notifications'
+      AND c.contype = 'f'
+      AND a.attname = 'request_id'
   LOOP
     EXECUTE format('ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS %I', con.conname);
   END LOOP;
 END;
 $$;
+
+ALTER TABLE public.notifications
+  ADD CONSTRAINT fk_notifications_request
+  FOREIGN KEY (request_id) REFERENCES public.requests(id) ON DELETE CASCADE NOT VALID;
 
 UPDATE public.notifications
 SET notification_type = CASE
@@ -837,6 +1109,30 @@ CREATE TRIGGER on_auth_user_created
 -- 9. SECURE ATOMIC WORKFLOW & CONTACT RPCs
 -- ============================================================================
 
+-- Drop any legacy overloads or mismatched return/parameter signatures before recreating
+DO $$
+DECLARE
+  fn record;
+BEGIN
+  FOR fn IN
+    SELECT p.oid::regprocedure AS sig
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.proname IN (
+        'create_work_request',
+        'accept_work_request',
+        'transition_request_status',
+        'get_request_contact_details',
+        'get_owner_contact_details',
+        'get_listing_contact_phones'
+      )
+  LOOP
+    EXECUTE format('DROP FUNCTION IF EXISTS %s CASCADE', fn.sig);
+  END LOOP;
+END;
+$$;
+
 -- 9A. Create a work request (Request Sent)
 CREATE OR REPLACE FUNCTION public.create_work_request(
   p_work_post_id uuid DEFAULT NULL,
@@ -879,7 +1175,8 @@ BEGIN
 
   SELECT display_name INTO v_sender_name
   FROM public.public_profiles
-  WHERE user_id = v_uid;
+  WHERE user_id = v_uid
+  LIMIT 1;
   v_sender_name := COALESCE(v_sender_name, 'A LOCAL JOB user');
 
   IF p_work_post_id IS NOT NULL THEN
@@ -893,15 +1190,28 @@ BEGIN
     IF v_job.user_id = v_uid THEN
       RAISE EXCEPTION 'SELF_REQUEST: You cannot send a work request to your own post.';
     END IF;
-    IF v_job.status <> 'Open' OR v_job.filled_count >= v_job.workers_required THEN
+    IF lower(trim(COALESCE(v_job.status, ''))) NOT IN ('open', 'active') OR COALESCE(v_job.filled_count, 0) >= COALESCE(v_job.workers_required, 1) THEN
       RAISE EXCEPTION 'NO_VACANCY: This work post is no longer accepting requests.';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM public.requests r
+      WHERE r.sender_id = v_uid
+        AND r.work_post_id = p_work_post_id
+        AND lower(trim(COALESCE(r.status, ''))) IN (
+          'request sent', 'applied', 'pending', 'sent', 'request_sent',
+          'accepted', 'in progress', 'in_progress', 'awaiting confirmation', 'awaiting_confirmation'
+        )
+    ) THEN
+      RAISE EXCEPTION 'DUPLICATE_REQUEST: You already have an active request for this work post.';
     END IF;
 
     v_receiver_id := v_job.user_id;
     v_worker_id := v_uid;
     v_hirer_id := v_job.user_id;
     v_start := COALESCE(v_start, v_job.start_at);
-    v_end := COALESCE(v_end, v_job.end_at);
+    IF v_end IS NULL AND v_job.end_at IS NOT NULL AND (v_start IS NULL OR v_job.end_at > v_start) THEN
+      v_end := v_job.end_at;
+    END IF;
     v_notif_title := 'Work Request Received';
     v_notif_msg := v_sender_name || ' sent a work request for "' || v_job.title || '".';
   ELSE
@@ -915,8 +1225,19 @@ BEGIN
     IF v_listing.user_id = v_uid THEN
       RAISE EXCEPTION 'SELF_REQUEST: You cannot send a work request to yourself.';
     END IF;
-    IF v_listing.status <> 'Active' OR v_listing.accepting_requests = false THEN
+    IF lower(trim(COALESCE(v_listing.status, ''))) <> 'active' OR v_listing.accepting_requests = false THEN
       RAISE EXCEPTION 'LISTING_UNAVAILABLE: This worker profile is not accepting requests.';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM public.requests r
+      WHERE r.sender_id = v_uid
+        AND r.worker_listing_id = p_worker_listing_id
+        AND lower(trim(COALESCE(r.status, ''))) IN (
+          'request sent', 'applied', 'pending', 'sent', 'request_sent',
+          'accepted', 'in progress', 'in_progress', 'awaiting confirmation', 'awaiting_confirmation'
+        )
+    ) THEN
+      RAISE EXCEPTION 'DUPLICATE_REQUEST: You already have an active request for this worker profile.';
     END IF;
 
     v_receiver_id := v_listing.user_id;
@@ -1005,7 +1326,7 @@ BEGIN
   IF v_req.receiver_id <> v_uid THEN
     RAISE EXCEPTION 'FORBIDDEN: Only the request recipient can accept it.';
   END IF;
-  IF v_req.status <> 'Request Sent' THEN
+  IF lower(trim(COALESCE(v_req.status, ''))) NOT IN ('request sent', 'applied', 'pending', 'sent') THEN
     RAISE EXCEPTION 'INVALID_STATE: Only requests with "Request Sent" status can be accepted (current status: %).', v_req.status;
   END IF;
 
@@ -1024,7 +1345,7 @@ BEGIN
     WHERE id = v_req.work_post_id
     FOR UPDATE;
 
-    IF NOT FOUND OR v_job.status <> 'Open' OR v_job.filled_count >= v_job.workers_required THEN
+    IF NOT FOUND OR lower(trim(COALESCE(v_job.status, ''))) NOT IN ('open', 'active') OR COALESCE(v_job.filled_count, 0) >= COALESCE(v_job.workers_required, 1) THEN
       RAISE EXCEPTION 'NO_VACANCY: All worker vacancies for this job are already filled.';
     END IF;
 
@@ -1072,7 +1393,8 @@ BEGIN
 
   SELECT display_name INTO v_actor_name
   FROM public.public_profiles
-  WHERE user_id = v_uid;
+  WHERE user_id = v_uid
+  LIMIT 1;
 
   INSERT INTO public.notifications (
     user_id,
@@ -1143,7 +1465,8 @@ BEGIN
 
   SELECT display_name INTO v_actor_name
   FROM public.public_profiles
-  WHERE user_id = v_uid;
+  WHERE user_id = v_uid
+  LIMIT 1;
   v_actor_name := COALESCE(v_actor_name, 'Participant');
 
   PERFORM set_config('localjob.internal_rpc', 'true', true);
@@ -1152,7 +1475,7 @@ BEGIN
     IF v_uid <> v_req.receiver_id THEN
       RAISE EXCEPTION 'FORBIDDEN: Only the recipient can reject a request.';
     END IF;
-    IF v_req.status <> 'Request Sent' THEN
+    IF lower(trim(COALESCE(v_req.status, ''))) NOT IN ('request sent', 'applied', 'pending', 'sent') THEN
       RAISE EXCEPTION 'INVALID_STATE: Only requests with "Request Sent" status can be rejected.';
     END IF;
     v_notif_type := 'request_rejected';
@@ -1293,7 +1616,7 @@ BEGIN
     RAISE EXCEPTION 'FORBIDDEN: You are not a participant of this request.';
   END IF;
 
-  IF v_req.status = 'Rejected' THEN
+  IF lower(trim(COALESCE(v_req.status, ''))) IN ('rejected', 'cancelled', 'canceled', 'declined') THEN
     RAISE EXCEPTION 'CONTACT_LOCKED: Contact details are unavailable for rejected requests.';
   END IF;
 
@@ -1301,13 +1624,14 @@ BEGIN
 
   RETURN QUERY
   SELECT
-    p.id AS participant_user_id,
-    COALESCE(pp.display_name, 'LOCAL JOB User') AS display_name,
-    p.phone,
-    p.email
-  FROM public.profiles p
-  LEFT JOIN public.public_profiles pp ON pp.user_id = p.id
-  WHERE p.id = v_other_id;
+    u.id AS participant_user_id,
+    COALESCE(NULLIF(trim(pp.display_name), ''), NULLIF(trim(u.raw_user_meta_data ->> 'display_name'), ''), 'LOCAL JOB User') AS display_name,
+    COALESCE(NULLIF(trim(p.phone), ''), NULLIF(trim(u.raw_user_meta_data ->> 'phone'), ''), '') AS phone,
+    COALESCE(NULLIF(trim(p.email), ''), u.email, '') AS email
+  FROM auth.users u
+  LEFT JOIN public.profiles p ON p.id = u.id
+  LEFT JOIN public.public_profiles pp ON pp.user_id = u.id
+  WHERE u.id = v_other_id;
 END;
 $$;
 
@@ -1355,13 +1679,14 @@ BEGIN
 
   RETURN QUERY
   SELECT
-    p.id AS participant_user_id,
-    COALESCE(pp.display_name, 'LOCAL JOB User') AS display_name,
-    p.phone,
-    p.email
-  FROM public.profiles p
-  LEFT JOIN public.public_profiles pp ON pp.user_id = p.id
-  WHERE p.id = v_owner_id;
+    u.id AS participant_user_id,
+    COALESCE(NULLIF(trim(pp.display_name), ''), NULLIF(trim(u.raw_user_meta_data ->> 'display_name'), ''), 'LOCAL JOB User') AS display_name,
+    COALESCE(NULLIF(trim(p.phone), ''), NULLIF(trim(u.raw_user_meta_data ->> 'phone'), ''), '') AS phone,
+    COALESCE(NULLIF(trim(p.email), ''), u.email, '') AS email
+  FROM auth.users u
+  LEFT JOIN public.profiles p ON p.id = u.id
+  LEFT JOIN public.public_profiles pp ON pp.user_id = u.id
+  WHERE u.id = v_owner_id;
 END;
 $$;
 
@@ -1390,18 +1715,19 @@ BEGIN
 
   RETURN QUERY
   SELECT DISTINCT
-    p.id AS user_id,
-    p.phone
-  FROM public.profiles p
-  WHERE p.id = ANY(p_user_ids)
+    u.id AS user_id,
+    COALESCE(NULLIF(trim(p.phone), ''), NULLIF(trim(u.raw_user_meta_data ->> 'phone'), ''), '') AS phone
+  FROM auth.users u
+  LEFT JOIN public.profiles p ON p.id = u.id
+  WHERE u.id = ANY(p_user_ids)
     AND (
       EXISTS (
         SELECT 1 FROM public.work_posts wp
-        WHERE wp.user_id = p.id AND wp.status = 'Open'
+        WHERE wp.user_id = u.id AND lower(trim(COALESCE(wp.status, ''))) IN ('open', 'active')
       )
       OR EXISTS (
         SELECT 1 FROM public.worker_listings wl
-        WHERE wl.user_id = p.id AND wl.status = 'Active' AND wl.accepting_requests = true
+        WHERE wl.user_id = u.id AND lower(trim(COALESCE(wl.status, ''))) = 'active' AND wl.accepting_requests = true
       )
     );
 END;
@@ -1429,55 +1755,62 @@ GRANT EXECUTE ON FUNCTION public.get_listing_contact_phones(uuid[]) TO authentic
 -- 10. SUPABASE STORAGE BUCKET & RLS POLICIES (localjob-images)
 -- ============================================================================
 
-INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-VALUES (
-  'localjob-images',
-  'localjob-images',
-  true,
-  5242880,
-  ARRAY['image/jpeg', 'image/jpg', 'image/png', 'image/webp']
-)
-ON CONFLICT (id) DO UPDATE SET
-  public = EXCLUDED.public,
-  file_size_limit = EXCLUDED.file_size_limit,
-  allowed_mime_types = EXCLUDED.allowed_mime_types;
-
-DROP POLICY IF EXISTS "localjob_images_public_read" ON storage.objects;
-CREATE POLICY "localjob_images_public_read"
-  ON storage.objects FOR SELECT
-  TO public
-  USING (bucket_id = 'localjob-images');
-
-DROP POLICY IF EXISTS "localjob_images_auth_insert_own_folder" ON storage.objects;
-CREATE POLICY "localjob_images_auth_insert_own_folder"
-  ON storage.objects FOR INSERT
-  TO authenticated
-  WITH CHECK (
-    bucket_id = 'localjob-images'
-    AND (storage.foldername(name))[1] = auth.uid()::text
-  );
-
-DROP POLICY IF EXISTS "localjob_images_auth_update_own_folder" ON storage.objects;
-CREATE POLICY "localjob_images_auth_update_own_folder"
-  ON storage.objects FOR UPDATE
-  TO authenticated
-  USING (
-    bucket_id = 'localjob-images'
-    AND (storage.foldername(name))[1] = auth.uid()::text
+DO $$
+BEGIN
+  INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  VALUES (
+    'localjob-images',
+    'localjob-images',
+    true,
+    5242880,
+    ARRAY['image/jpeg', 'image/jpg', 'image/png', 'image/webp']
   )
-  WITH CHECK (
-    bucket_id = 'localjob-images'
-    AND (storage.foldername(name))[1] = auth.uid()::text
-  );
+  ON CONFLICT (id) DO UPDATE SET
+    public = EXCLUDED.public,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
 
-DROP POLICY IF EXISTS "localjob_images_auth_delete_own_folder" ON storage.objects;
-CREATE POLICY "localjob_images_auth_delete_own_folder"
-  ON storage.objects FOR DELETE
-  TO authenticated
-  USING (
-    bucket_id = 'localjob-images'
-    AND (storage.foldername(name))[1] = auth.uid()::text
-  );
+  DROP POLICY IF EXISTS "localjob_images_public_read" ON storage.objects;
+  CREATE POLICY "localjob_images_public_read"
+    ON storage.objects FOR SELECT
+    TO public
+    USING (bucket_id = 'localjob-images');
+
+  DROP POLICY IF EXISTS "localjob_images_auth_insert_own_folder" ON storage.objects;
+  CREATE POLICY "localjob_images_auth_insert_own_folder"
+    ON storage.objects FOR INSERT
+    TO authenticated
+    WITH CHECK (
+      bucket_id = 'localjob-images'
+      AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+  DROP POLICY IF EXISTS "localjob_images_auth_update_own_folder" ON storage.objects;
+  CREATE POLICY "localjob_images_auth_update_own_folder"
+    ON storage.objects FOR UPDATE
+    TO authenticated
+    USING (
+      bucket_id = 'localjob-images'
+      AND (storage.foldername(name))[1] = auth.uid()::text
+    )
+    WITH CHECK (
+      bucket_id = 'localjob-images'
+      AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+  DROP POLICY IF EXISTS "localjob_images_auth_delete_own_folder" ON storage.objects;
+  CREATE POLICY "localjob_images_auth_delete_own_folder"
+    ON storage.objects FOR DELETE
+    TO authenticated
+    USING (
+      bucket_id = 'localjob-images'
+      AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+EXCEPTION
+  WHEN insufficient_privilege OR undefined_table THEN
+    RAISE NOTICE 'Skipping storage.objects policy setup due to privilege restrictions: %', SQLERRM;
+END;
+$$;
 
 -- ============================================================================
 -- 11. LEGACY COLUMN COMPATIBILITY, EXPLICIT GRANTS, BACKFILL & SCHEMA RELOAD
@@ -1488,22 +1821,43 @@ DECLARE
   rec record;
 BEGIN
   FOR rec IN
-    SELECT table_name, column_name
-    FROM information_schema.columns
-    WHERE table_schema = 'public'
-      AND is_nullable = 'NO'
-      AND column_default IS NULL
+    SELECT c.table_name, c.column_name
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND c.is_nullable = 'NO'
+      AND c.column_default IS NULL
+      AND c.is_generated = 'NEVER'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint con
+        JOIN pg_class tbl ON tbl.oid = con.conrelid
+        JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+        JOIN pg_attribute att ON att.attrelid = tbl.oid AND att.attnum = ANY(con.conkey)
+        WHERE ns.nspname = 'public'
+          AND tbl.relname = c.table_name
+          AND att.attname = c.column_name
+          AND con.contype = 'p'
+      )
       AND (
-        (table_name = 'profiles' AND column_name NOT IN ('id', 'phone', 'email', 'created_at', 'updated_at'))
+        (c.table_name = 'profiles' AND c.column_name NOT IN ('id', 'phone', 'email', 'created_at', 'updated_at'))
         OR
-        (table_name = 'public_profiles' AND column_name NOT IN ('user_id', 'display_name', 'city', 'locality', 'public_bio', 'verified_completed_count', 'updated_at'))
+        (c.table_name = 'public_profiles' AND c.column_name NOT IN ('user_id', 'display_name', 'city', 'locality', 'public_bio', 'verified_completed_count', 'updated_at'))
         OR
-        (table_name = 'worker_listings' AND column_name NOT IN ('id', 'user_id', 'trade_category', 'normalized_trade', 'occupation_title', 'skills', 'experience_years', 'description', 'service_city', 'service_area', 'service_radius_km', 'availability_mode', 'accepting_requests', 'available_from', 'cover_image_path', 'status', 'created_at', 'updated_at'))
+        (c.table_name = 'worker_listings' AND c.column_name NOT IN ('id', 'user_id', 'trade_category', 'normalized_trade', 'occupation_title', 'skills', 'experience_years', 'description', 'service_city', 'service_area', 'service_radius_km', 'availability_mode', 'accepting_requests', 'available_from', 'cover_image_path', 'status', 'created_at', 'updated_at'))
         OR
-        (table_name = 'work_posts' AND column_name NOT IN ('id', 'user_id', 'title', 'description', 'trade_category', 'required_skills', 'location', 'city', 'area', 'duration', 'workers_required', 'filled_count', 'schedule_type', 'start_at', 'end_at', 'status', 'created_at', 'updated_at'))
+        (c.table_name = 'work_posts' AND c.column_name NOT IN ('id', 'user_id', 'title', 'description', 'trade_category', 'normalized_trade', 'required_skills', 'location', 'city', 'area', 'duration', 'workers_required', 'filled_count', 'schedule_type', 'start_at', 'end_at', 'cover_image_path', 'status', 'created_at', 'updated_at'))
+        OR
+        (c.table_name = 'requests' AND c.column_name NOT IN ('id', 'sender_id', 'receiver_id', 'worker_id', 'hirer_id', 'work_post_id', 'worker_listing_id', 'message', 'requested_start_at', 'requested_end_at', 'status', 'created_at', 'updated_at'))
+        OR
+        (c.table_name = 'notifications' AND c.column_name NOT IN ('id', 'user_id', 'request_id', 'notification_type', 'title', 'message', 'is_read', 'created_at'))
       )
   LOOP
-    EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I DROP NOT NULL', rec.table_name, rec.column_name);
+    BEGIN
+      EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I DROP NOT NULL', rec.table_name, rec.column_name);
+    EXCEPTION
+      WHEN OTHERS THEN
+        RAISE NOTICE 'Skipping DROP NOT NULL on %.%: %', rec.table_name, rec.column_name, SQLERRM;
+    END;
   END LOOP;
 END;
 $$;
@@ -1527,6 +1881,35 @@ BEGIN
       )
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I', pol.policyname, pol.schemaname, pol.tablename);
+  END LOOP;
+END;
+$$;
+
+DO $$
+DECLARE
+  trg record;
+BEGIN
+  FOR trg IN
+    SELECT n.nspname AS schema_name, c.relname AS table_name, t.tgname AS trigger_name
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE NOT t.tgisinternal
+      AND n.nspname = 'public'
+      AND c.relname IN ('profiles', 'public_profiles', 'worker_listings', 'work_posts', 'requests', 'notifications')
+      AND t.tgname NOT IN (
+        'trg_profiles_updated_at',
+        'trg_public_profiles_sync_legacy_id',
+        'trg_public_profiles_protect_metrics',
+        'trg_public_profiles_updated_at',
+        'trg_worker_listings_updated_at',
+        'trg_work_posts_protect_filled',
+        'trg_work_posts_updated_at',
+        'trg_requests_updated_at',
+        'trg_notifications_protect_fields'
+      )
+  LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS %I ON %I.%I', trg.trigger_name, trg.schema_name, trg.table_name);
   END LOOP;
 END;
 $$;

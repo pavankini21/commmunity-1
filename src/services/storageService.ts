@@ -1,4 +1,4 @@
-import { requireSupabase } from '../lib/supabase';
+import { ensureActiveSession, requireSupabase } from '../lib/supabase';
 import { formatSupabaseError } from '../lib/errors';
 import { validateImageFile } from '../utils/validation';
 
@@ -27,10 +27,11 @@ export async function uploadUserImage(
     throw new Error(validation.error);
   }
 
+  const activeUserId = await ensureActiveSession(userId);
   const client = requireSupabase();
   const ext = file.name.split('.').pop()?.toLowerCase() ?? 'jpg';
   const uniqueName = `${crypto.randomUUID()}.${ext}`;
-  const storagePath = `${userId}/${uniqueName}`;
+  const storagePath = `${activeUserId}/${uniqueName}`;
 
   const { error } = await client.storage.from(STORAGE_BUCKET).upload(storagePath, file, {
     cacheControl: '3600',
@@ -39,6 +40,18 @@ export async function uploadUserImage(
   });
 
   if (error) {
+    const rawMsg = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? error);
+    const lower = rawMsg.toLowerCase();
+    if (
+      lower.includes('row-level security') ||
+      lower.includes('unauthorized') ||
+      lower.includes('bucket not found') ||
+      lower.includes('permission')
+    ) {
+      throw new Error(
+        `Photo upload blocked by Supabase Storage permissions for "${STORAGE_BUCKET}". Enable authenticated INSERT/UPDATE/DELETE policies in Supabase Dashboard → Storage → Policies (or submit without uploading a photo). (${rawMsg})`
+      );
+    }
     throw new Error(formatSupabaseError(error, 'Failed to upload image to Supabase Storage.'));
   }
 

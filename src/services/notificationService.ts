@@ -1,4 +1,4 @@
-import { requireSupabase } from '../lib/supabase';
+import { ensureActiveSession, requireSupabase } from '../lib/supabase';
 import { formatSupabaseError } from '../lib/errors';
 import type { AppNotification } from '../types/database';
 
@@ -20,6 +20,7 @@ export async function getMyNotifications(userId: string): Promise<AppNotificatio
 
 export async function markNotificationRead(notificationId: string, userId: string): Promise<void> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const { error } = await client
     .from('notifications')
     .update({ is_read: true })
@@ -33,6 +34,7 @@ export async function markNotificationRead(notificationId: string, userId: strin
 
 export async function markAllNotificationsRead(userId: string): Promise<void> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const { error } = await client
     .from('notifications')
     .update({ is_read: true })

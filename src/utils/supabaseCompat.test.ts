@@ -7,11 +7,23 @@ import {
   extractNotNullColumnName,
   filterWorkPostsFallback,
   filterWorkersFallback,
+  formatSchemaSetupDiagnostic,
   getLegacyNotNullFallback,
   isCheckConstraintViolation,
+  isDirectRequestMutationBlocked,
+  isInvalidStateRpcError,
+  isMissingRpcFunctionError,
+  isPermissionOrRlsError,
+  isRecoverableRpcFallbackError,
   isSchemaQueryFallbackError,
+  isVacancyOrUnavailableRpcError,
+  isZeroRowsUpdateError,
+  normalizeRequestStatus,
   normalizeWorkPostStatus,
   normalizeWorkerListingStatus,
+  shouldFallbackOnAcceptError,
+  shouldFallbackOnTransitionError,
+  shouldTreatVacancyErrorAsSchemaMismatch,
 } from './supabaseCompat';
 import type { PublicProfile, WorkPost, WorkerListing } from '../types/database';
 
@@ -263,4 +275,214 @@ test('status normalization converts lowercase legacy statuses safely', () => {
   assert.equal(normalizeWorkPostStatus('canceled'), 'Cancelled');
   assert.equal(normalizeWorkerListingStatus('active'), 'Active');
   assert.equal(normalizeWorkerListingStatus('paused'), 'Inactive');
+  assert.equal(normalizeRequestStatus('Pending'), 'Request Sent');
+  assert.equal(normalizeRequestStatus('Confirmed'), 'Completed');
+  assert.equal(normalizeRequestStatus('Cancelled'), 'Rejected');
 });
+
+test('isRecoverableRpcFallbackError distinguishes schema mismatch from business errors', () => {
+  assert.equal(
+    isRecoverableRpcFallbackError({ code: '42703', message: 'column "worker_id" does not exist' }),
+    true
+  );
+  assert.equal(
+    isRecoverableRpcFallbackError({ code: 'PGRST202', message: 'Could not find the function' }),
+    true
+  );
+  assert.equal(
+    isRecoverableRpcFallbackError({ code: 'P0001', message: 'SELF_REQUEST: You cannot send to yourself' }),
+    false
+  );
+  assert.equal(
+    isRecoverableRpcFallbackError({ code: '23505', message: 'duplicate key value violates unique constraint' }),
+    false
+  );
+});
+
+test('request adaptive mutation drops missing columns and falls back to Pending status', () => {
+  const state = createAdaptiveMutationState({
+    kind: 'request',
+    initialPayload: {
+      sender_id: 'u1',
+      receiver_id: 'u2',
+      worker_id: 'u2',
+      hirer_id: 'u1',
+      worker_listing_id: 'w1',
+      message: 'Need a plumber',
+      status: 'Request Sent',
+    },
+  });
+
+  assert.equal(
+    applyAdaptiveMutationFallback(state, {
+      code: '42703',
+      message: 'column "worker_id" of relation "requests" does not exist',
+    }),
+    true
+  );
+  assert.equal('worker_id' in state.payload, false);
+
+  assert.equal(
+    applyAdaptiveMutationFallback(state, {
+      code: '23514',
+      message: 'new row for relation "requests" violates check constraint "requests_status_check"',
+    }),
+    true
+  );
+  assert.equal(state.payload.status, 'Pending');
+});
+
+test('shouldTreatVacancyErrorAsSchemaMismatch flags open/active legacy rows vs filled/closed rows', () => {
+  assert.equal(
+    shouldTreatVacancyErrorAsSchemaMismatch({
+      workPost: { status: 'open' as unknown as WorkPost['status'], filled_count: 0, workers_required: 1 },
+    }),
+    true
+  );
+  assert.equal(
+    shouldTreatVacancyErrorAsSchemaMismatch({
+      workPost: { status: 'Open', filled_count: 1, workers_required: 1 },
+    }),
+    false
+  );
+  assert.equal(
+    shouldTreatVacancyErrorAsSchemaMismatch({
+      workPost: { status: 'Closed', filled_count: 0, workers_required: 1 },
+    }),
+    false
+  );
+  assert.equal(
+    shouldTreatVacancyErrorAsSchemaMismatch({
+      workerListing: { status: 'active' as unknown as WorkerListing['status'], accepting_requests: true },
+    }),
+    true
+  );
+  assert.equal(
+    shouldTreatVacancyErrorAsSchemaMismatch({
+      workerListing: { status: 'Inactive', accepting_requests: true },
+    }),
+    false
+  );
+});
+
+test('shouldFallbackOnAcceptError and shouldFallbackOnTransitionError catch legacy status mismatches', () => {
+  const invalidStateErr = { code: 'P0001', message: 'INVALID_STATE: Only Request Sent can be accepted' };
+  const noVacancyErr = { code: 'P0001', message: 'NO_VACANCY: Work post is closed' };
+
+  assert.equal(isInvalidStateRpcError(invalidStateErr), true);
+  assert.equal(isVacancyOrUnavailableRpcError(noVacancyErr), true);
+  assert.equal(isMissingRpcFunctionError({ code: 'PGRST202', message: 'Could not find the function' }), true);
+  assert.equal(isPermissionOrRlsError({ code: '42501', message: 'new row violates row-level security policy' }), true);
+
+  assert.equal(
+    shouldFallbackOnAcceptError({
+      error: invalidStateErr,
+      requestRow: { status: 'Pending' as unknown as WorkPost['status'] & string } as { status: never },
+      workPost: null,
+    }),
+    true
+  );
+  assert.equal(
+    shouldFallbackOnAcceptError({
+      error: noVacancyErr,
+      requestRow: { status: 'Request Sent' },
+      workPost: { status: 'open' as unknown as WorkPost['status'], filled_count: 0, workers_required: 1 },
+    }),
+    true
+  );
+  assert.equal(
+    shouldFallbackOnAcceptError({
+      error: noVacancyErr,
+      requestRow: { status: 'Request Sent' },
+      workPost: { status: 'Open', filled_count: 2, workers_required: 2 },
+    }),
+    false
+  );
+
+  assert.equal(
+    shouldFallbackOnTransitionError({
+      error: invalidStateErr,
+      requestRow: { status: 'Pending' as never },
+      nextStatus: 'Rejected',
+    }),
+    true
+  );
+  assert.equal(
+    shouldFallbackOnTransitionError({
+      error: invalidStateErr,
+      requestRow: { status: 'Completed' },
+      nextStatus: 'Rejected',
+    }),
+    false
+  );
+});
+
+test('applied status and PGRST116 zero-row updates trigger clean fallback detection', () => {
+  assert.equal(normalizeRequestStatus('applied'), 'Request Sent');
+  assert.equal(normalizeRequestStatus('approved'), 'Accepted');
+  assert.equal(normalizeRequestStatus('hired'), 'Accepted');
+  assert.equal(normalizeRequestStatus('declined'), 'Rejected');
+
+  const appliedInvalidErr = {
+    code: 'P0001',
+    message: 'INVALID_STATE: Only pending requests can be accepted (current status: applied).',
+  };
+  assert.equal(
+    shouldFallbackOnAcceptError({
+      error: appliedInvalidErr,
+      requestRow: { status: 'applied' as never },
+      workPost: null,
+    }),
+    true
+  );
+  assert.equal(
+    shouldFallbackOnAcceptError({
+      error: appliedInvalidErr,
+      requestRow: null,
+      workPost: null,
+    }),
+    true
+  );
+
+  const zeroRowsErr = {
+    code: 'PGRST116',
+    message: 'Cannot coerce the result to a single JSON object (contains 0 rows)',
+  };
+  assert.equal(isZeroRowsUpdateError(zeroRowsErr), true);
+  assert.equal(isDirectRequestMutationBlocked(zeroRowsErr), true);
+});
+
+test('isVacancyOrUnavailableRpcError catches legacy unprefixed availability messages', () => {
+  assert.equal(
+    isVacancyOrUnavailableRpcError({ message: 'This job is not accepting applications' }),
+    true
+  );
+  assert.equal(
+    isVacancyOrUnavailableRpcError({ message: 'Worker is not available for requests' }),
+    true
+  );
+  assert.equal(
+    isVacancyOrUnavailableRpcError({ message: 'SELF_REQUEST: You cannot send a work request to yourself.' }),
+    false
+  );
+});
+
+test('isRecoverableRpcFallbackError never masks DUPLICATE_REQUEST and formatSchemaSetupDiagnostic preserves codes', () => {
+  assert.equal(
+    isRecoverableRpcFallbackError({
+      code: 'P0001',
+      message: 'DUPLICATE_REQUEST: You already have an active request for this work post.',
+    }),
+    false
+  );
+
+  const diag = formatSchemaSetupDiagnostic(
+    'create_work_request failed',
+    { code: '23502', message: 'null value in column "request_type" violates not-null constraint' },
+    { code: '42501', message: 'new row violates row-level security policy for table "requests"' }
+  );
+  assert.match(diag, /RPC \[23502\]/);
+  assert.match(diag, /request_type/);
+  assert.match(diag, /Direct \[42501\]/);
+});
+

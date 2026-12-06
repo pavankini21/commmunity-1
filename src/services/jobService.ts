@@ -1,4 +1,4 @@
-import { requireSupabase } from '../lib/supabase';
+import { ensureActiveSession, requireSupabase } from '../lib/supabase';
 import { formatSupabaseError } from '../lib/errors';
 import { sanitizePostgrestSearchTerm } from '../utils/validation';
 import {
@@ -244,6 +244,7 @@ export async function getMyWorkPosts(userId: string): Promise<WorkPost[]> {
 
 export async function createWorkPost(userId: string, input: WorkPostInput): Promise<WorkPost> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const initialPayload: Record<string, unknown> = {
     user_id: userId,
     title: input.title.trim(),
@@ -281,6 +282,7 @@ export async function updateWorkPost(
   input: Partial<WorkPostInput> & { status?: WorkPostStatus }
 ): Promise<WorkPost> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const initialPayload: Record<string, unknown> = {};
 
   if (input.title !== undefined) initialPayload.title = input.title.trim();
@@ -318,13 +320,28 @@ export async function updateWorkPost(
 
 export async function deleteWorkPost(jobId: string, userId: string): Promise<void> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const { error } = await client
     .from('work_posts')
     .delete()
     .eq('id', jobId)
     .eq('user_id', userId);
 
-  if (error) {
-    throw new Error(formatSupabaseError(error, 'Could not delete work post.'));
+  if (!error) return;
+
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
+  if (code === '23503') {
+    await client.from('requests').delete().eq('work_post_id', jobId);
+    const { error: retryErr } = await client
+      .from('work_posts')
+      .delete()
+      .eq('id', jobId)
+      .eq('user_id', userId);
+    if (!retryErr) return;
+    throw new Error(
+      'Supabase database setup is incomplete. Please run supabase/migrations/001_localjob_schema.sql in your Supabase SQL Editor, then refresh and try again. (Cannot delete work post with existing requests under legacy foreign key)'
+    );
   }
+
+  throw new Error(formatSupabaseError(error, 'Could not delete work post.'));
 }

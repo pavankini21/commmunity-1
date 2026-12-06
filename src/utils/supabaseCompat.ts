@@ -1,7 +1,9 @@
 import type {
   PublicProfile,
+  RequestStatus,
   WorkPost,
   WorkPostStatus,
+  WorkRequest,
   WorkerListing,
   WorkerListingStatus,
 } from '../types/database';
@@ -67,6 +69,130 @@ export function isSchemaQueryFallbackError(error: unknown): boolean {
   );
 }
 
+export function isMissingRpcFunctionError(error: unknown): boolean {
+  const { code, message } = getErrorInfo(error);
+  const lower = message.toLowerCase();
+  return (
+    code === '42883' ||
+    code === 'PGRST202' ||
+    lower.includes('could not find the function') ||
+    (lower.includes('function') && lower.includes('does not exist'))
+  );
+}
+
+export function isVacancyOrUnavailableRpcError(error: unknown): boolean {
+  const { message } = getErrorInfo(error);
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('no_vacancy') ||
+    lower.includes('listing_unavailable') ||
+    lower.includes('not accepting') ||
+    lower.includes('no longer accepting') ||
+    lower.includes('already filled') ||
+    lower.includes('not open') ||
+    lower.includes('not active') ||
+    lower.includes('not available') ||
+    lower.includes('unavailable') ||
+    lower.includes('is closed')
+  );
+}
+
+export function isInvalidStateRpcError(error: unknown): boolean {
+  const { message } = getErrorInfo(error);
+  return message.toLowerCase().includes('invalid_state');
+}
+
+export function isPermissionOrRlsError(error: unknown): boolean {
+  const { code, message } = getErrorInfo(error);
+  const lower = message.toLowerCase();
+  return (
+    code === '42501' ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied')
+  );
+}
+
+export function isZeroRowsUpdateError(error: unknown): boolean {
+  const { code, message } = getErrorInfo(error);
+  const lower = message.toLowerCase();
+  return (
+    code === 'PGRST116' ||
+    lower.includes('contains 0 rows') ||
+    lower.includes('cannot coerce the result to a single json object')
+  );
+}
+
+export function isDirectRequestMutationBlocked(error: unknown): boolean {
+  return (
+    isPermissionOrRlsError(error) ||
+    isZeroRowsUpdateError(error) ||
+    isCheckConstraintViolation(error)
+  );
+}
+
+export function isRecoverableRpcFallbackError(error: unknown): boolean {
+  const { code, message } = getErrorInfo(error);
+  const lower = message.toLowerCase();
+
+  // Never mask real business / permission errors raised by RPCs
+  if (
+    lower.includes('authentication_required') ||
+    lower.includes('self_request') ||
+    lower.includes('duplicate_request') ||
+    lower.includes('no_vacancy') ||
+    lower.includes('listing_unavailable') ||
+    lower.includes('booking_conflict') ||
+    lower.includes('not_found') ||
+    lower.includes('invalid_schedule') ||
+    lower.includes('invalid_target') ||
+    lower.includes('invalid_state') ||
+    lower.includes('forbidden') ||
+    code === '23505' ||
+    lower.includes('duplicate key')
+  ) {
+    return false;
+  }
+
+  return (
+    code === '42703' ||
+    code === '42P01' ||
+    code === '42883' ||
+    code === 'PGRST202' ||
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    code === '23514' ||
+    code === '23502' ||
+    lower.includes('does not exist') ||
+    lower.includes('schema cache') ||
+    lower.includes('has no field') ||
+    lower.includes('violates check constraint') ||
+    lower.includes('violates not-null constraint')
+  );
+}
+
+export function formatSchemaSetupDiagnostic(
+  label: string,
+  rpcError: unknown,
+  fallbackError?: unknown
+): string {
+  const parts: string[] = [];
+  if (rpcError) {
+    const { code, message } = getErrorInfo(rpcError);
+    const trimmed = message.trim();
+    if (code || trimmed) {
+      parts.push(`RPC${code ? ` [${code}]` : ''}: ${trimmed || 'unknown error'}`);
+    }
+  }
+  if (fallbackError) {
+    const { code, message } = getErrorInfo(fallbackError);
+    const trimmed = message.trim();
+    if (code || trimmed) {
+      parts.push(`Direct${code ? ` [${code}]` : ''}: ${trimmed || 'unknown error'}`);
+    }
+  }
+  return parts.length > 0 ? `${label} (${parts.join(' | ')})` : label;
+}
+
 export function extractNotNullColumnName(error: unknown): string | null {
   const { code, message } = getErrorInfo(error);
   const lower = message.toLowerCase();
@@ -94,6 +220,7 @@ export function getLegacyNotNullFallback(
     case 'area':
     case 'service_area':
     case 'description':
+    case 'message':
       return '';
     case 'location':
       return context?.location || context?.city || 'Local Area';
@@ -169,7 +296,7 @@ export interface AdaptiveMutationState {
 
 export function createAdaptiveMutationState(options: {
   initialPayload: Record<string, unknown>;
-  kind: 'worker' | 'work_post' | 'table';
+  kind: 'worker' | 'work_post' | 'request' | 'table';
 }): AdaptiveMutationState {
   const payload = { ...options.initialPayload };
 
@@ -186,13 +313,18 @@ export function createAdaptiveMutationState(options: {
     const deduped = candidates.filter(
       (val, idx, arr) => val !== raw && arr.indexOf(val) === idx
     );
+    const rawMode =
+      typeof payload.availability_mode === 'string' ? payload.availability_mode : '';
+    const modeCandidates = ['flexible', 'immediate', 'scheduled', 'weekends', undefined].filter(
+      (val, idx, arr) => val !== rawMode && arr.indexOf(val) === idx
+    );
     return {
       payload,
       handledTokens: new Set<string>(),
       statusFallbacks: deduped,
       statusIdx: 0,
       modeField: 'availability_mode',
-      modeFallbacks: ['flexible', 'immediate', 'scheduled', 'weekends', undefined],
+      modeFallbacks: modeCandidates,
       modeIdx: 0,
       paymentUnitIdx: 0,
       currencyIdx: 0,
@@ -212,13 +344,44 @@ export function createAdaptiveMutationState(options: {
     const deduped = candidates.filter(
       (val, idx, arr) => val !== raw && arr.indexOf(val) === idx
     );
+    const rawMode = typeof payload.schedule_type === 'string' ? payload.schedule_type : '';
+    const modeCandidates = ['flexible', 'immediate', 'scheduled', undefined].filter(
+      (val, idx, arr) => val !== rawMode && arr.indexOf(val) === idx
+    );
     return {
       payload,
       handledTokens: new Set<string>(),
       statusFallbacks: deduped,
       statusIdx: 0,
       modeField: 'schedule_type',
-      modeFallbacks: ['flexible', 'immediate', 'scheduled', undefined],
+      modeFallbacks: modeCandidates,
+      modeIdx: 0,
+      paymentUnitIdx: 0,
+      currencyIdx: 0,
+    };
+  }
+
+  if (options.kind === 'request') {
+    const raw = typeof payload.status === 'string' ? payload.status : '';
+    const candidates: Array<string | undefined> = [
+      'Pending',
+      'pending',
+      'applied',
+      'sent',
+      'request_sent',
+      'Request Sent',
+      undefined,
+    ];
+    const deduped = candidates.filter(
+      (val, idx, arr) => val !== raw && arr.indexOf(val) === idx
+    );
+    return {
+      payload,
+      handledTokens: new Set<string>(),
+      statusFallbacks: deduped,
+      statusIdx: 0,
+      modeField: null,
+      modeFallbacks: [],
       modeIdx: 0,
       paymentUnitIdx: 0,
       currencyIdx: 0,
@@ -468,6 +631,49 @@ export function normalizeWorkerListingStatus(raw: string | null | undefined): Wo
   return 'Active';
 }
 
+export function normalizeRequestStatus(raw: string | null | undefined): RequestStatus {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  switch (normalized) {
+    case 'applied':
+    case 'pending':
+    case 'request sent':
+    case 'request_sent':
+    case 'sent':
+      return 'Request Sent';
+    case 'accepted':
+    case 'approved':
+    case 'hired':
+      return 'Accepted';
+    case 'rejected':
+    case 'cancelled':
+    case 'canceled':
+    case 'declined':
+    case 'withdrawn':
+      return 'Rejected';
+    case 'in progress':
+    case 'in_progress':
+    case 'started':
+    case 'active':
+    case 'working':
+      return 'In Progress';
+    case 'awaiting confirmation':
+    case 'awaiting_confirmation':
+    case 'completed — awaiting confirmation':
+    case 'completed_awaiting_confirmation':
+      return 'Awaiting Confirmation';
+    case 'completed':
+    case 'confirmed':
+    case 'done':
+      return 'Completed';
+    case 'issue reported':
+    case 'issue_reported':
+    case 'disputed':
+      return 'Issue Reported';
+    default:
+      return 'Request Sent';
+  }
+}
+
 export function filterWorkersFallback(
   rows: WorkerListing[],
   options: {
@@ -529,3 +735,88 @@ export function filterWorkPostsFallback(
 
   return filtered.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 }
+
+export function shouldTreatVacancyErrorAsSchemaMismatch(options: {
+  workPost?: Pick<WorkPost, 'status' | 'filled_count' | 'workers_required'> | null;
+  workerListing?: Pick<WorkerListing, 'status' | 'accepting_requests'> | null;
+}): boolean {
+  if (options.workPost) {
+    const normalized = normalizeWorkPostStatus(options.workPost.status);
+    const filled =
+      typeof options.workPost.filled_count === 'number' ? options.workPost.filled_count : 0;
+    const required =
+      typeof options.workPost.workers_required === 'number' &&
+      options.workPost.workers_required > 0
+        ? options.workPost.workers_required
+        : 1;
+    return normalized === 'Open' && filled < required;
+  }
+
+  if (options.workerListing) {
+    const normalized = normalizeWorkerListingStatus(options.workerListing.status);
+    return normalized === 'Active' && options.workerListing.accepting_requests !== false;
+  }
+
+  return false;
+}
+
+export function shouldFallbackOnAcceptError(options: {
+  error: unknown;
+  requestRow?: Pick<WorkRequest, 'status'> | null;
+  workPost?: Pick<WorkPost, 'status' | 'filled_count' | 'workers_required'> | null;
+}): boolean {
+  if (isRecoverableRpcFallbackError(options.error)) {
+    return true;
+  }
+
+  if (isInvalidStateRpcError(options.error)) {
+    if (options.requestRow) {
+      return normalizeRequestStatus(options.requestRow.status) === 'Request Sent';
+    }
+    const { message } = getErrorInfo(options.error);
+    const lower = message.toLowerCase();
+    return (
+      lower.includes('current status: applied') ||
+      lower.includes('current status: pending') ||
+      lower.includes('current status: request sent') ||
+      lower.includes('current status: sent')
+    );
+  }
+
+  if (isVacancyOrUnavailableRpcError(options.error) && options.workPost) {
+    return shouldTreatVacancyErrorAsSchemaMismatch({ workPost: options.workPost });
+  }
+
+  return false;
+}
+
+export function shouldFallbackOnTransitionError(options: {
+  error: unknown;
+  requestRow?: Pick<WorkRequest, 'status'> | null;
+  nextStatus: RequestStatus;
+}): boolean {
+  if (isRecoverableRpcFallbackError(options.error)) {
+    return true;
+  }
+
+  if (!isInvalidStateRpcError(options.error) || !options.requestRow) {
+    return false;
+  }
+
+  const current = normalizeRequestStatus(options.requestRow.status);
+  switch (options.nextStatus) {
+    case 'Rejected':
+      return current === 'Request Sent';
+    case 'In Progress':
+      return current === 'Accepted';
+    case 'Awaiting Confirmation':
+      return current === 'In Progress';
+    case 'Completed':
+      return current === 'Awaiting Confirmation' || current === 'Issue Reported';
+    case 'Issue Reported':
+      return current === 'In Progress' || current === 'Awaiting Confirmation';
+    default:
+      return false;
+  }
+}
+

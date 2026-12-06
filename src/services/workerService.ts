@@ -1,4 +1,4 @@
-import { requireSupabase } from '../lib/supabase';
+import { ensureActiveSession, requireSupabase } from '../lib/supabase';
 import { formatSupabaseError } from '../lib/errors';
 import { sanitizePostgrestSearchTerm } from '../utils/validation';
 import {
@@ -274,6 +274,7 @@ export async function createWorkerListing(
   input: WorkerListingInput
 ): Promise<WorkerListing> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const initialPayload: Record<string, unknown> = {
     user_id: userId,
     trade_category: input.trade_category.trim(),
@@ -308,6 +309,7 @@ export async function updateWorkerListing(
   input: Partial<WorkerListingInput>
 ): Promise<WorkerListing> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const initialPayload: Record<string, unknown> = {};
 
   if (input.trade_category !== undefined) initialPayload.trade_category = input.trade_category.trim();
@@ -343,13 +345,28 @@ export async function updateWorkerListing(
 
 export async function deleteWorkerListing(listingId: string, userId: string): Promise<void> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const { error } = await client
     .from('worker_listings')
     .delete()
     .eq('id', listingId)
     .eq('user_id', userId);
 
-  if (error) {
-    throw new Error(formatSupabaseError(error, 'Could not delete worker profile.'));
+  if (!error) return;
+
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : '';
+  if (code === '23503') {
+    await client.from('requests').delete().eq('worker_listing_id', listingId);
+    const { error: retryErr } = await client
+      .from('worker_listings')
+      .delete()
+      .eq('id', listingId)
+      .eq('user_id', userId);
+    if (!retryErr) return;
+    throw new Error(
+      'Supabase database setup is incomplete. Please run supabase/migrations/001_localjob_schema.sql in your Supabase SQL Editor, then refresh and try again. (Cannot delete worker profile with existing requests under legacy foreign key)'
+    );
   }
+
+  throw new Error(formatSupabaseError(error, 'Could not delete worker profile.'));
 }

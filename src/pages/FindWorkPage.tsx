@@ -7,7 +7,8 @@ import type { ContactDetails, WorkPost } from '../types/database';
 import { searchOpenJobs } from '../services/jobService';
 import { createWorkRequest, getOwnerContactDetails } from '../services/requestService';
 import { formatReadableDate } from '../utils/dates';
-import { formatSupabaseError } from '../lib/errors';
+import { formatSupabaseError, isSchemaSetupError } from '../lib/errors';
+import { isMissingRpcFunctionError } from '../utils/supabaseCompat';
 import { WorkPostFormModal } from '../features/jobs/WorkPostFormModal';
 import {
   EmptyState,
@@ -56,6 +57,7 @@ export function FindWorkPage() {
   const [contactDetails, setContactDetails] = useState<ContactDetails | null>(null);
   const [contactLoading, setContactLoading] = useState(false);
   const [contactError, setContactError] = useState<string | null>(null);
+  const [contactRpcUnavailable, setContactRpcUnavailable] = useState(false);
   const [requestMessage, setRequestMessage] = useState('');
   const [requestSubmitting, setRequestSubmitting] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
@@ -121,6 +123,7 @@ export function FindWorkPage() {
         : null
     );
     setContactError(null);
+    setContactRpcUnavailable(false);
     setRequestMessage('');
     setRequestError(null);
     setContactLoading(!job.contact_phone);
@@ -130,9 +133,13 @@ export function FindWorkPage() {
         ...details,
         phone: details.phone || job.contact_phone || '',
       });
-    } catch {
+    } catch (err) {
       if (!job.contact_phone) {
-        setContactError(null);
+        if (isSchemaSetupError(err) || isMissingRpcFunctionError(err)) {
+          setContactRpcUnavailable(true);
+        } else {
+          setContactError(formatSupabaseError(err, 'Could not load saved contact number.'));
+        }
       }
     } finally {
       setContactLoading(false);
@@ -150,8 +157,20 @@ export function FindWorkPage() {
         message: requestMessage.trim(),
         requestedStartAt: contactTarget.start_at,
         requestedEndAt: null,
+        prefetchedWorkPost: contactTarget,
       });
-      setFeedback(`Work request sent for "${contactTarget.title}".`);
+      setFeedback(
+        <>
+          Work request sent for &ldquo;{contactTarget.title}&rdquo;. Track it in{' '}
+          <Link
+            to="/requests?tab=sent"
+            className="font-semibold underline underline-offset-2 hover:text-emerald-950"
+          >
+            My Requests → Sent Requests
+          </Link>
+          .
+        </>
+      );
       setContactTarget(null);
       setRequestMessage('');
     } catch (err) {
@@ -380,6 +399,10 @@ export function FindWorkPage() {
                     Call Now
                   </a>
                 </div>
+              ) : contactRpcUnavailable ? (
+                <p className="mt-2 text-sm text-slate-600">
+                  Send a work request below to connect. (Direct phone preview will appear after running the setup SQL once.)
+                </p>
               ) : (
                 <p className="mt-2 text-sm text-slate-600">
                   Phone number is not available in the saved profile.

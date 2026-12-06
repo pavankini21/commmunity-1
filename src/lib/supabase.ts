@@ -36,3 +36,30 @@ export function requireSupabase(): SupabaseClient {
   }
   return supabase;
 }
+
+export async function ensureActiveSession(expectedUserId?: string): Promise<string> {
+  const client = requireSupabase();
+  const { data: sessionData, error: sessionErr } = await client.auth.getSession();
+  let session = sessionData.session ?? null;
+
+  const isNearExpiry =
+    typeof session?.expires_at === 'number' && session.expires_at * 1000 < Date.now() + 10_000;
+
+  if (!session || isNearExpiry) {
+    const { data: refreshed, error: refreshErr } = await client.auth.refreshSession();
+    if (!refreshErr && refreshed.session) {
+      session = refreshed.session;
+    }
+  }
+
+  if (sessionErr || !session?.user?.id || !session.access_token) {
+    throw new Error('Your session has expired. Please sign in again.');
+  }
+
+  if (expectedUserId && session.user.id !== expectedUserId) {
+    throw new Error('Your active account session changed. Please refresh and sign in again.');
+  }
+
+  return session.user.id;
+}
+

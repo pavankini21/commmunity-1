@@ -1,4 +1,4 @@
-import { requireSupabase } from '../lib/supabase';
+import { ensureActiveSession, requireSupabase } from '../lib/supabase';
 import { formatSupabaseError } from '../lib/errors';
 import {
   applyAdaptiveMutationFallback,
@@ -86,11 +86,7 @@ export async function upsertAccountProfiles(
   }
 ): Promise<{ privateProfile: PrivateProfile; publicProfile: PublicProfile }> {
   const client = requireSupabase();
-
-  const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-  if (sessionErr || !sessionData.session || sessionData.session.user.id !== userId) {
-    throw new Error('Your session has expired. Please sign in again.');
-  }
+  await ensureActiveSession(userId);
 
   const { data: existingPriv, error: checkPrivErr } = await client
     .from('profiles')
@@ -223,6 +219,7 @@ export async function saveProfilePhone(
   email: string
 ): Promise<void> {
   const client = requireSupabase();
+  await ensureActiveSession(userId);
   const cleanPhone = phone.trim();
   const cleanEmail = email.trim();
 

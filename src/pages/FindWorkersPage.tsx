@@ -12,7 +12,8 @@ import {
   toMiddayIsoFromDateInput,
   validateWorkOrAvailabilityDate,
 } from '../utils/dates';
-import { formatSupabaseError } from '../lib/errors';
+import { formatSupabaseError, isSchemaSetupError } from '../lib/errors';
+import { isMissingRpcFunctionError } from '../utils/supabaseCompat';
 import { WorkerListingFormModal } from '../features/workers/WorkerListingFormModal';
 import {
   EmptyState,
@@ -71,6 +72,7 @@ export function FindWorkersPage() {
   const [contactDetails, setContactDetails] = useState<ContactDetails | null>(null);
   const [contactLoading, setContactLoading] = useState(false);
   const [contactError, setContactError] = useState<string | null>(null);
+  const [contactRpcUnavailable, setContactRpcUnavailable] = useState(false);
   const [requestDate, setRequestDate] = useState('');
   const [requestMessage, setRequestMessage] = useState('');
   const [requestSubmitting, setRequestSubmitting] = useState(false);
@@ -136,6 +138,7 @@ export function FindWorkersPage() {
         : null
     );
     setContactError(null);
+    setContactRpcUnavailable(false);
     setRequestDate('');
     setRequestMessage('');
     setRequestError(null);
@@ -146,9 +149,13 @@ export function FindWorkersPage() {
         ...details,
         phone: details.phone || worker.contact_phone || '',
       });
-    } catch {
+    } catch (err) {
       if (!worker.contact_phone) {
-        setContactError(null);
+        if (isSchemaSetupError(err) || isMissingRpcFunctionError(err)) {
+          setContactRpcUnavailable(true);
+        } else {
+          setContactError(formatSupabaseError(err, 'Could not load saved contact number.'));
+        }
       }
     } finally {
       setContactLoading(false);
@@ -178,9 +185,19 @@ export function FindWorkersPage() {
         message: requestMessage.trim(),
         requestedStartAt: startIso,
         requestedEndAt: null,
+        prefetchedWorkerListing: contactTarget,
       });
       setFeedback(
-        `Work request sent to ${contactTarget.public_profile?.display_name ?? 'worker'}.`
+        <>
+          Work request sent to {contactTarget.public_profile?.display_name ?? 'worker'}. Track it in{' '}
+          <Link
+            to="/requests?tab=sent"
+            className="font-semibold underline underline-offset-2 hover:text-emerald-950"
+          >
+            My Requests → Sent Requests
+          </Link>
+          .
+        </>
       );
       setContactTarget(null);
       setRequestDate('');
@@ -424,6 +441,10 @@ export function FindWorkersPage() {
                     Call Now
                   </a>
                 </div>
+              ) : contactRpcUnavailable ? (
+                <p className="mt-2 text-sm text-slate-600">
+                  Send a work request below to connect. (Direct phone preview will appear after running the setup SQL once.)
+                </p>
               ) : (
                 <p className="mt-2 text-sm text-slate-600">
                   Phone number is not available in the saved profile.
